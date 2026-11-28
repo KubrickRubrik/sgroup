@@ -2,7 +2,7 @@
   "name": "beta-fixes",
   "displayName": "beta_fixes",
   "description": "Сообщения канала Discord в правой колонке.",
-  "version": "0.1.3",
+  "version": "0.1.13",
   "publisher": "easybusy",
   "license": "MIT",
   "engines": {

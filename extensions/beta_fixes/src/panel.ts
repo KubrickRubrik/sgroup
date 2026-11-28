@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { pickProject, readConfig, writeConfig, type BetaConfig } from './config';
-import { listMessages, type Chip } from './discord';
+import { listMessages, listThreadReplies, type Chip, type Reply } from './discord';
 import { loadSession, type SessionResult } from './supabase';
 
 const WRONG_KEY = 'Неверный public KEY supabase';
@@ -12,8 +12,15 @@ type ViewMessage =
   | { type: 'auth'; error?: string; busy?: boolean }
   | { type: 'status'; text: string; spin?: boolean }
   | { type: 'chips'; chips: Chip[]; mode: 'replace' | 'prepend'; hasMore: boolean }
+  | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean }
+  | { type: 'threadIdle'; id: string }
   | { type: 'banner'; text: string }
   | { type: 'idle' };
+
+interface ThreadState {
+  replies: Reply[];
+  hasMore: boolean;
+}
 
 type ReadySession = Extract<SessionResult, { ok: true }>;
 
@@ -35,6 +42,9 @@ class BetaSession implements vscode.Disposable {
   private loadingOlder = false;
   private hasMore = false;
   private chips: Chip[] = [];
+  private readonly threads = new Map<string, ThreadState>();
+  private readonly opening = new Set<string>();
+  private readonly loadingReplies = new Set<string>();
   private channelId = '';
   private token = '';
 
@@ -109,6 +119,14 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'loadOlder') {
       await this.loadOlder();
+      return;
+    }
+    if (row.type === 'openThread' && typeof row.id === 'string') {
+      await this.openThread(row.id);
+      return;
+    }
+    if (row.type === 'loadOlderReplies' && typeof row.id === 'string') {
+      await this.loadOlderReplies(row.id);
     }
   }
 
@@ -172,6 +190,7 @@ class BetaSession implements vscode.Disposable {
     }
     this.channelId = project.id_channel;
     this.token = project.token;
+    this.post({ type: 'status', text: '', spin: true });
     const page = await listMessages(project.token, project.id_channel);
     if (this.disposed) {
       return;
@@ -181,6 +200,9 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'status', text: DISCORD_ERROR });
       return;
     }
+    this.threads.clear();
+    this.opening.clear();
+    this.loadingReplies.clear();
     this.chips = page.page.chips;
     this.hasMore = page.page.hasMore;
     this.post({ type: 'chips', chips: page.page.chips, mode: 'replace', hasMore: page.page.hasMore });
@@ -225,10 +247,105 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
+  private async openThread(id: string): Promise<void> {
+    const chip = this.chips.find((item) => item.id === id);
+    if (!chip?.threadId || chip.replyCount <= 0 || !this.token) {
+      this.post({ type: 'threadIdle', id });
+      return;
+    }
+    const known = this.threads.get(id);
+    if (known) {
+      this.post({
+        type: 'thread',
+        id,
+        replies: known.replies,
+        hasMore: known.hasMore,
+        mode: 'replace',
+      });
+      return;
+    }
+    if (this.opening.has(id)) {
+      return;
+    }
+    this.opening.add(id);
+    try {
+      const page = await listThreadReplies(this.token, chip.threadId);
+      if (this.disposed || !this.chips.some((item) => item.id === id)) {
+        return;
+      }
+      if (!page.ok) {
+        this.post({ type: 'banner', text: DISCORD_ERROR });
+        this.post({ type: 'threadIdle', id });
+        return;
+      }
+      this.threads.set(id, { replies: page.page.replies, hasMore: page.page.hasMore });
+      this.post({
+        type: 'thread',
+        id,
+        replies: page.page.replies,
+        hasMore: page.page.hasMore,
+        mode: 'replace',
+      });
+    } finally {
+      this.opening.delete(id);
+    }
+  }
+
+  private async loadOlderReplies(id: string): Promise<void> {
+    if (this.loadingReplies.has(id)) {
+      return;
+    }
+    const chip = this.chips.find((item) => item.id === id);
+    const state = this.threads.get(id);
+    const oldest = state?.replies[0]?.id;
+    if (!chip?.threadId || !state?.hasMore || !oldest || !this.token) {
+      this.post({ type: 'threadIdle', id });
+      return;
+    }
+    this.loadingReplies.add(id);
+    try {
+      const page = await listThreadReplies(this.token, chip.threadId, oldest);
+      if (this.disposed || !this.chips.some((item) => item.id === id)) {
+        return;
+      }
+      const current = this.threads.get(id);
+      if (!current) {
+        this.post({ type: 'threadIdle', id });
+        return;
+      }
+      if (!page.ok) {
+        this.post({ type: 'banner', text: DISCORD_ERROR });
+        this.post({ type: 'threadIdle', id });
+        return;
+      }
+      const seen = new Set(current.replies.map((reply) => reply.id));
+      const fresh = page.page.replies.filter((reply) => !seen.has(reply.id));
+      if (fresh.length === 0) {
+        current.hasMore = false;
+        this.post({ type: 'thread', id, replies: [], hasMore: false, mode: 'prepend' });
+        return;
+      }
+      current.replies = [...fresh, ...current.replies];
+      current.hasMore = page.page.hasMore;
+      this.post({
+        type: 'thread',
+        id,
+        replies: fresh,
+        hasMore: current.hasMore,
+        mode: 'prepend',
+      });
+    } finally {
+      this.loadingReplies.delete(id);
+    }
+  }
+
   private clearChannel(): void {
     this.channelId = '';
     this.token = '';
     this.chips = [];
+    this.threads.clear();
+    this.opening.clear();
+    this.loadingReplies.clear();
     this.hasMore = false;
   }
 
@@ -252,6 +369,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     "default-src 'none'",
     `style-src ${webview.cspSource}`,
     `script-src ${webview.cspSource}`,
+    'img-src https://cdn.discordapp.com',
   ].join('; ');
   return `<!DOCTYPE html>
 <html lang="ru">
