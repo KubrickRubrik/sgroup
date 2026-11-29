@@ -16,12 +16,17 @@ import {
   channelGuildId,
   listMessages,
   listThreadReplies,
+  loadDiscordFace,
   messageThreadId,
   messageUrl,
   PAGE,
+  postAsFace,
   postMessage,
   startThread,
   type Chip,
+  type DiscordFace,
+  type DiscordHook,
+  type PostedMessage,
   type Reply,
 } from './discord';
 import { BetaSettings } from './settingsPanel';
@@ -39,6 +44,8 @@ const NO_PROJECTS = 'Нет доступных проектов';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
 const SEND_ERROR = 'Не всё записалось';
 const SEND_REFUSED = 'Не удалось отправить';
+const DISCORD_PROFILE = 'Не удалось прочитать профиль Discord';
+const WEBHOOK_DENIED = 'Боту Discord нужно право «Управлять вебхуками»';
 
 interface FontView {
   fontPage: number;
@@ -59,6 +66,7 @@ interface ShellMessage {
   sortOldest: boolean;
   showErrors: boolean;
   showIdeas: boolean;
+  showMessages: boolean;
 }
 
 type ViewMessage =
@@ -103,6 +111,7 @@ class BetaSession implements vscode.Disposable {
   private sortOldest = false;
   private showErrors = true;
   private showIdeas = true;
+  private showMessages = true;
   private fetchOldest = '';
   private fetchNewest = '';
   private chips: Chip[] = [];
@@ -116,7 +125,9 @@ class BetaSession implements vscode.Disposable {
   private key = '';
   private session?: ReadySession;
   private profiles: Record<string, ProfilePrefs> = {};
+  private hooks: Record<string, DiscordHook> = {};
   private prefs: ProfilePrefs = defaultPrefs();
+  private deliveryNotice = '';
   private admins: AdminListItem[] = [];
   private settings?: BetaSettings;
   private chain: Promise<void> = Promise.resolve();
@@ -159,6 +170,7 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     this.profiles = stored.profiles;
+    this.hooks = stored.hooks;
     this.post({ type: 'status', text: '', spin: true });
     const session = await loadSession(stored.key);
     if (this.disposed) {
@@ -241,8 +253,8 @@ class BetaSession implements vscode.Disposable {
       await this.toggleSort();
       return;
     }
-    if (row.type === 'toggleFilter' && (row.kind === 'errors' || row.kind === 'ideas')) {
-      await this.toggleFilter(row.kind);
+    if (row.type === 'applyFilters') {
+      await this.applyFilters(row.showErrors !== false, row.showIdeas !== false, row.showMessages !== false);
       return;
     }
     if (row.type === 'openThread' && typeof row.id === 'string') {
@@ -287,6 +299,7 @@ class BetaSession implements vscode.Disposable {
       }
       if (stored) {
         this.profiles = stored.profiles;
+        this.hooks = stored.hooks;
       }
       const legacy = stored?.key === key ? stored.activeProjectId : null;
       this.key = key;
@@ -480,6 +493,7 @@ class BetaSession implements vscode.Disposable {
     this.fixChannelId = project.id_channel_fix;
     this.guildId = '';
     this.token = project.token;
+    await this.ensureFace();
     this.threads.clear();
     this.opening.clear();
     this.loadingReplies.clear();
@@ -512,17 +526,22 @@ class BetaSession implements vscode.Disposable {
     await this.reloadChannel();
   }
 
-  private async toggleFilter(kind: 'errors' | 'ideas'): Promise<void> {
-    if (kind === 'errors') {
-      this.showErrors = !this.showErrors;
-    } else {
-      this.showIdeas = !this.showIdeas;
-    }
+  private async applyFilters(showErrors: boolean, showIdeas: boolean, showMessages: boolean): Promise<void> {
+    const changed =
+      this.showErrors !== showErrors || this.showIdeas !== showIdeas || this.showMessages !== showMessages;
+    this.showErrors = showErrors;
+    this.showIdeas = showIdeas;
+    this.showMessages = showMessages;
     this.postShell();
-    await this.reloadChannel();
+    if (changed) {
+      await this.reloadChannel();
+    }
   }
 
   private keepChip(chip: Chip): boolean {
+    if (chip.tone === 'talk') {
+      return this.showMessages || isBetaFixText(chip.text);
+    }
     if (chip.tone === 'idea') {
       return this.showIdeas;
     }
@@ -562,13 +581,15 @@ class BetaSession implements vscode.Disposable {
       } else if (this.sortOldest && page.page.newestId) {
         newest = page.page.newestId;
       }
-      const visible = this.orderChips(page.page.chips).filter((chip) => {
-        if (known.has(chip.id) || !this.keepChip(chip)) {
-          return false;
-        }
-        known.add(chip.id);
-        return true;
-      });
+      const visible = this.orderChips(page.page.chips)
+        .map((chip) => this.paintChip(chip))
+        .filter((chip) => {
+          if (known.has(chip.id) || !this.keepChip(chip)) {
+            return false;
+          }
+          known.add(chip.id);
+          return true;
+        });
       collected.unshift(...visible);
       if (!hasMore || collected.length >= PAGE) {
         break;
@@ -597,6 +618,7 @@ class BetaSession implements vscode.Disposable {
       projects: session.projects,
       activeProjectId: this.prefs.activeProjectId,
       profiles: this.profiles,
+      hooks: this.hooks,
     };
     try {
       await writeConfig(this.folder, config);
@@ -684,12 +706,13 @@ class BetaSession implements vscode.Disposable {
         this.post({ type: 'threadIdle', id });
         return;
       }
-      this.threads.set(id, { replies: page.page.replies, hasMore: page.page.hasMore });
+      const replies = page.page.replies.map((reply) => this.paintReply(reply));
+      this.threads.set(id, { replies, hasMore: page.page.hasMore });
       this.noteShell();
       this.post({
         type: 'thread',
         id,
-        replies: page.page.replies,
+        replies,
         hasMore: page.page.hasMore,
         mode: 'replace',
       });
@@ -726,7 +749,9 @@ class BetaSession implements vscode.Disposable {
         return;
       }
       const seen = new Set(current.replies.map((reply) => reply.id));
-      const fresh = page.page.replies.filter((reply) => !seen.has(reply.id));
+      const fresh = page.page.replies
+        .filter((reply) => !seen.has(reply.id))
+        .map((reply) => this.paintReply(reply));
       if (fresh.length === 0) {
         current.hasMore = false;
         this.post({ type: 'thread', id, replies: [], hasMore: false, mode: 'prepend' });
@@ -762,11 +787,25 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'sendResult', accepted: true, notice: SEND_ERROR });
       return;
     }
-    const nick = this.session.admin.nickname.trim() || '—';
-    const discordBody = `${nick}\n${text}`;
+    this.deliveryNotice = '';
+    const discordId = this.session.admin.id_discord_profile;
+    const face = discordId ? await this.ensureFace() : undefined;
+    if (discordId && !face) {
+      this.post({ type: 'sendResult', accepted: false, notice: DISCORD_PROFILE });
+      return;
+    }
+    const nick = face?.name || this.session.admin.nickname.trim() || '—';
+    const discordBody = face ? text : `${nick}\n${text}`;
     let failed = false;
     if (ids.length === 0) {
       failed = !(await this.postToChannel(discordBody));
+      if (this.disposed) {
+        return;
+      }
+      if (failed) {
+        this.post({ type: 'sendResult', accepted: false, notice: this.deliveryNotice || SEND_REFUSED });
+        return;
+      }
     } else if (!betaFix) {
       failed = !(await this.postPlainThreads(ids, discordBody));
     } else {
@@ -775,17 +814,21 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
-    this.post({ type: 'sendResult', accepted: true, notice: failed ? SEND_ERROR : undefined });
+    this.post({
+      type: 'sendResult',
+      accepted: true,
+      notice: failed ? this.deliveryNotice || SEND_ERROR : undefined,
+    });
   }
 
   private async postToChannel(content: string): Promise<boolean> {
-    const posted = await postMessage(this.token, this.channelId, content);
-    if (!posted.ok || !posted.message.chip) {
+    const posted = await this.deliver(this.channelId, content);
+    if (!posted?.chip) {
       return false;
     }
-    this.rememberGuild(posted.message.guildId);
-    this.placeChip(posted.message.chip);
-    this.post({ type: 'chips', chips: [posted.message.chip], mode: 'arrive', hasMore: this.hasMore });
+    this.rememberGuild(posted.guildId);
+    this.placeChip(posted.chip);
+    this.post({ type: 'chips', chips: [posted.chip], mode: 'arrive', hasMore: this.hasMore });
     return true;
   }
 
@@ -829,13 +872,13 @@ class BetaSession implements vscode.Disposable {
     if (!fixChannel) {
       ok = false;
     } else {
-      const posted = await postMessage(this.token, fixChannel, discordBody);
-      if (!posted.ok) {
+      const posted = await this.deliver(fixChannel, discordBody);
+      if (!posted) {
         ok = false;
       } else {
-        this.rememberGuild(posted.message.guildId);
-        const guild = posted.message.guildId || this.guildId || (await this.lookupGuild(fixChannel));
-        link = messageUrl(guild, posted.message.channelId, posted.message.id);
+        this.rememberGuild(posted.guildId);
+        const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
+        link = messageUrl(guild, posted.channelId, posted.id);
         if (!link) {
           ok = false;
         }
@@ -875,8 +918,8 @@ class BetaSession implements vscode.Disposable {
       }
       chip.threadId = threadId;
     }
-    const posted = await postMessage(this.token, threadId, content);
-    if (!posted.ok) {
+    const posted = await this.deliver(this.channelId, content, threadId);
+    if (!posted) {
       return false;
     }
     if (chip.replyCount < 1) {
@@ -898,7 +941,8 @@ class BetaSession implements vscode.Disposable {
     if (!page.ok) {
       return false;
     }
-    this.threads.set(id, { replies: page.page.replies, hasMore: page.page.hasMore });
+    const replies = page.page.replies.map((reply) => this.paintReply(reply));
+    this.threads.set(id, { replies, hasMore: page.page.hasMore });
     this.noteShell();
     if (this.prefs.locks.includes(id)) {
       return true;
@@ -906,7 +950,7 @@ class BetaSession implements vscode.Disposable {
     this.post({
       type: 'thread',
       id,
-      replies: page.page.replies,
+      replies,
       hasMore: page.page.hasMore,
       mode: 'replace',
       force: true,
@@ -931,7 +975,84 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
+  private async ensureFace(): Promise<DiscordFace | undefined> {
+    const id = this.session?.admin.id_discord_profile ?? '';
+    const cached = this.prefs.discord;
+    if (!id) {
+      if (cached) {
+        this.prefs = { ...clonePrefs(this.prefs), discord: null };
+        await this.persist();
+      }
+      return undefined;
+    }
+    if (cached && cached.id === id && cached.name && cached.avatar) {
+      return cached;
+    }
+    if (!this.token) {
+      return undefined;
+    }
+    const face = await loadDiscordFace(this.token, id);
+    if (!face) {
+      return cached && cached.id === id ? cached : undefined;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), discord: face };
+    await this.persist();
+    return face;
+  }
+
+  private async deliver(channelId: string, content: string, threadId = ''): Promise<PostedMessage | undefined> {
+    const discordId = this.session?.admin.id_discord_profile ?? '';
+    if (!discordId) {
+      const posted = await postMessage(this.token, threadId || channelId, content);
+      return posted.ok ? posted.message : undefined;
+    }
+    const face = await this.ensureFace();
+    if (!face) {
+      this.deliveryNotice = DISCORD_PROFILE;
+      return undefined;
+    }
+    const posted = await postAsFace(this.token, channelId, content, face, this.hooks[channelId], threadId);
+    if (!posted.ok) {
+      if (posted.denied) {
+        this.deliveryNotice = WEBHOOK_DENIED;
+      }
+      return undefined;
+    }
+    const prev = this.hooks[channelId];
+    if (!prev || prev.id !== posted.hook.id || prev.token !== posted.hook.token) {
+      this.hooks[channelId] = posted.hook;
+      await this.persist();
+    }
+    return posted.message;
+  }
+
+  private paintChip(chip: Chip): Chip {
+    if (chip.tone !== 'talk' || chip.avatar) {
+      return chip;
+    }
+    const avatar = this.cachedAvatar(chip.name);
+    return avatar ? { ...chip, avatar } : chip;
+  }
+
+  private paintReply(reply: Reply): Reply {
+    if (reply.avatar) {
+      return reply;
+    }
+    const avatar = this.cachedAvatar(reply.name);
+    return avatar ? { ...reply, avatar } : reply;
+  }
+
+  private cachedAvatar(name: string): string {
+    const face = this.prefs.discord;
+    if (!face || !name || name !== face.name) {
+      return '';
+    }
+    return face.avatar;
+  }
+
   private placeChip(chip: Chip): void {
+    const painted = this.paintChip(chip);
+    chip = painted;
     const index = this.chips.findIndex((item) => item.id === chip.id);
     if (index >= 0) {
       this.chips[index] = chip;
@@ -988,6 +1109,7 @@ class BetaSession implements vscode.Disposable {
       sortOldest: this.sortOldest,
       showErrors: this.showErrors,
       showIdeas: this.showIdeas,
+      showMessages: this.showMessages,
     };
   }
 
@@ -1008,6 +1130,10 @@ class BetaSession implements vscode.Disposable {
     }
     void this.panel.webview.postMessage(message);
   }
+}
+
+function isBetaFixText(text: string): boolean {
+  return text.split('\n').some((line) => line.trim() === 'beta_fix');
 }
 
 function fontsOf(prefs: ProfilePrefs): FontView {
@@ -1087,6 +1213,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <button id="sort-order" class="history-btn" type="button" aria-pressed="false" title="Сначала старые" aria-label="Сначала старые"><span class="scale-ico scale-ico-sort"></span></button>
       <button id="filter-errors" class="history-btn review-filter" type="button" aria-pressed="true">Ошибки</button>
       <button id="filter-ideas" class="history-btn review-filter" type="button" aria-pressed="true">Предложения</button>
+      <button id="filter-messages" class="history-btn review-filter" type="button" aria-pressed="true">Сообщения</button>
+      <button id="filter-apply" class="history-btn" type="button" hidden title="Применить фильтры" aria-label="Применить фильтры"><span class="scale-ico scale-ico-apply"></span></button>
       <span class="bf-filters-spacer" aria-hidden="true"></span>
       <button id="font-grow" class="history-btn" type="button" title="Увеличить текст пользователя" aria-label="Увеличить текст пользователя"><span class="scale-ico scale-ico-grow"></span></button>
       <button id="font-shrink" class="history-btn" type="button" title="Уменьшить текст пользователя" aria-label="Уменьшить текст пользователя"><span class="scale-ico scale-ico-shrink"></span></button>

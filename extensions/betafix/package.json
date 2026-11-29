@@ -2,7 +2,7 @@
   "name": "betafix",
   "displayName": "BetaFix",
   "description": "Сообщения канала Discord в правой колонке.",
-  "version": "0.4.7",
+  "version": "0.4.12",
   "publisher": "easybusy",
   "license": "MIT",
   "engines": {

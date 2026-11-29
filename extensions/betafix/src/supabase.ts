@@ -6,6 +6,8 @@ export interface AdminProfile {
   nickname: string;
   role: number;
   active: boolean;
+  /** Discord user id. Empty when the profile has no linked account. */
+  id_discord_profile: string;
 }
 
 export interface LinkRow {
@@ -54,7 +56,7 @@ export async function loadSession(key: string): Promise<SessionResult> {
   }
   const adminResult = await request(
     key,
-    `/beta_feedback_admin?select=id,id_profile,nickname,role,active,key&key=eq.${encodeURIComponent(key)}&active=eq.true`,
+    `/beta_feedback_admin?select=id,id_profile,nickname,role,active,key,id_discord_profile&key=eq.${encodeURIComponent(key)}&active=eq.true`,
   );
   if (!adminResult.ok) {
     return { ok: false, reason: failureReason(adminResult.status) };
@@ -230,7 +232,15 @@ function asAdmin(value: unknown): AdminProfile | undefined {
     nickname: typeof row.nickname === 'string' ? row.nickname : '',
     role: asInt(row.role) ?? 0,
     active: row.active === true,
+    id_discord_profile: asSnowflake(row.id_discord_profile),
   };
+}
+
+function asSnowflake(value: unknown): string {
+  if (typeof value === 'string' && /^\d{5,}$/.test(value.trim())) {
+    return value.trim();
+  }
+  return '';
 }
 
 function asLink(value: unknown): LinkRow | undefined {

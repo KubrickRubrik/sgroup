@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import type { DiscordFace, DiscordHook } from './discord';
 import type { AdminProfile, LinkRow, ProjectRow } from './supabase';
 
 const FONT_MIN = 0.6;
@@ -17,6 +18,8 @@ export interface ProfilePrefs {
   /** Open profile links in Cursor Simple Browser. Off asks, then opens the system browser. */
   openLinksInCursor: boolean;
   locks: string[];
+  /** Discord display name and avatar for id_discord_profile. Null until the first lookup. */
+  discord: DiscordFace | null;
 }
 
 export interface BetaConfig {
@@ -26,12 +29,15 @@ export interface BetaConfig {
   projects: ProjectRow[];
   activeProjectId: number | null;
   profiles: Record<string, ProfilePrefs>;
+  /** Incoming webhooks keyed by the parent channel id. */
+  hooks: Record<string, DiscordHook>;
 }
 
 export interface StoredSession {
   key: string;
   activeProjectId: number | null;
   profiles: Record<string, ProfilePrefs>;
+  hooks: Record<string, DiscordHook>;
 }
 
 export type FontField = 'fontPage' | 'fontChip' | 'fontQuote' | 'fontScale';
@@ -45,6 +51,7 @@ export function defaultPrefs(activeProjectId: number | null = null): ProfilePref
     fontScale: 1,
     openLinksInCursor: true,
     locks: [],
+    discord: null,
   };
 }
 
@@ -57,6 +64,7 @@ export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
     fontScale: prefs.fontScale,
     openLinksInCursor: prefs.openLinksInCursor,
     locks: [...prefs.locks],
+    discord: prefs.discord ? { ...prefs.discord } : null,
   };
 }
 
@@ -115,6 +123,7 @@ export async function readConfig(folder: vscode.Uri): Promise<StoredSession | un
       key,
       activeProjectId: asInt(row.activeProjectId),
       profiles: readProfiles(row.profiles),
+      hooks: readHooks(row.hooks),
     };
   } catch {
     return undefined;
@@ -157,7 +166,43 @@ function normalizePrefs(value: unknown): ProfilePrefs {
     fontScale: snap(asNum(row.fontScale, base.fontScale), SCALE_MIN, SCALE_MAX, SCALE_STEP),
     openLinksInCursor: asBool(row.openLinksInCursor, base.openLinksInCursor),
     locks: asLocks(row.locks),
+    discord: readFace(row.discord),
   };
+}
+
+function readFace(value: unknown): DiscordFace | null {
+  const row = asRecord(value);
+  if (!row || typeof row.id !== 'string' || typeof row.name !== 'string' || typeof row.avatar !== 'string') {
+    return null;
+  }
+  const id = row.id.trim();
+  const name = row.name.trim();
+  const avatar = row.avatar.trim();
+  if (!/^\d{5,}$/.test(id) || !name || name.length > 80 || !/^https:\/\/\S+$/.test(avatar)) {
+    return null;
+  }
+  return { id, name, avatar };
+}
+
+function readHooks(value: unknown): Record<string, DiscordHook> {
+  const row = asRecord(value);
+  if (!row) {
+    return {};
+  }
+  const hooks: Record<string, DiscordHook> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (!/^\d{5,}$/.test(key)) {
+      continue;
+    }
+    const hook = asRecord(item);
+    const id = hook && typeof hook.id === 'string' ? hook.id.trim() : '';
+    const token = hook && typeof hook.token === 'string' ? hook.token.trim() : '';
+    if (!/^\d{5,}$/.test(id) || !token || /[\r\n\s]/.test(token)) {
+      continue;
+    }
+    hooks[key] = { id, token };
+  }
+  return hooks;
 }
 
 function snap(value: number, min: number, max: number, step: number): number {

@@ -703,6 +703,20 @@ choose_extension() {
     case "$choice" in
         q|Q) exit 0 ;;
     esac
+    if [[ "$choice" =~ ^([0-9])([0-9])$ ]]; then
+        local ext_i="${BASH_REMATCH[1]}" act_i="${BASH_REMATCH[2]}"
+        if (( ext_i < 1 || ext_i > ${#dirs[@]} )); then
+            echo "Неизвестное расширение: ${ext_i}" >&2
+            exit 1
+        fi
+        DIRECT_CMD="$(action_from_digit "$act_i")" || {
+            echo "Неизвестное действие: ${act_i}" >&2
+            exit 1
+        }
+        EXT_DIR_NAME="${dirs[$((ext_i - 1))]}"
+        load_extension
+        return
+    fi
     if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= ${#dirs[@]} )); then
         EXT_DIR_NAME="${dirs[$((choice - 1))]}"
         load_extension
@@ -719,7 +733,19 @@ choose_extension() {
     exit 1
 }
 
+action_from_digit() {
+    case "$1" in
+        1) echo package ;;
+        2) echo patch ;;
+        3) echo minor ;;
+        4) echo major ;;
+        5) echo install ;;
+        *) return 1 ;;
+    esac
+}
+
 CMD=""
+DIRECT_CMD=""
 EXT_KEY=""
 INSTALL_FILE=""
 for arg in "$@"; do
@@ -748,6 +774,9 @@ if [[ "$CMD" == "help" ]]; then
     exit 0
 fi
 choose_extension
+if [[ -z "$CMD" && -n "$DIRECT_CMD" ]]; then
+    CMD="$DIRECT_CMD"
+fi
 
 case "$CMD" in
     "" ) main_menu ;;

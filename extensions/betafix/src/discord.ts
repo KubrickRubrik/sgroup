@@ -109,6 +109,71 @@ export interface PostedMessage {
   chip?: Chip;
 }
 
+export interface DiscordFace {
+  id: string;
+  name: string;
+  avatar: string;
+}
+
+export interface DiscordHook {
+  id: string;
+  token: string;
+}
+
+const HOOK_NAME = 'BetaFix';
+
+export async function loadDiscordFace(token: string, userId: string): Promise<DiscordFace | undefined> {
+  const id = snowflake(userId);
+  if (!id) {
+    return undefined;
+  }
+  const body = await discordSend(token, 'GET', `/users/${encodeURIComponent(id)}`);
+  if (!body) {
+    return undefined;
+  }
+  const name = hookName(textOf(body.global_name) || textOf(body.username));
+  if (!name) {
+    return undefined;
+  }
+  return { id, name, avatar: profileAvatar(id, body.avatar) };
+}
+
+export async function postAsFace(
+  token: string,
+  channelId: string,
+  content: string,
+  face: DiscordFace,
+  known: DiscordHook | undefined,
+  threadId = '',
+): Promise<{ ok: true; message: PostedMessage; hook: DiscordHook } | { ok: false; denied: boolean }> {
+  const text = content.replace(/\r\n/g, '\n');
+  const channel = snowflake(channelId);
+  const thread = snowflake(threadId);
+  if (!text.trim() || !channel || !face.name || !/^https:\/\/\S+$/.test(face.avatar)) {
+    return { ok: false, denied: false };
+  }
+  let resolved = await resolveHook(token, channel, known);
+  if (!resolved.hook) {
+    return { ok: false, denied: resolved.denied };
+  }
+  let body = await executeHook(resolved.hook, text, face, thread);
+  if (!body) {
+    resolved = await resolveHook(token, channel, undefined);
+    if (!resolved.hook) {
+      return { ok: false, denied: resolved.denied };
+    }
+    body = await executeHook(resolved.hook, text, face, thread);
+  }
+  if (!body) {
+    return { ok: false, denied: false };
+  }
+  const message = messageFrom(body, channel, face);
+  if (!message) {
+    return { ok: false, denied: false };
+  }
+  return { ok: true, message, hook: resolved.hook };
+}
+
 export async function postMessage(
   token: string,
   channelId: string,
@@ -205,6 +270,25 @@ async function discordSend(
   path: string,
   payload?: unknown,
 ): Promise<Record<string, unknown> | undefined> {
+  const called = await discordCall(token, method, path, payload);
+  if (!called || called.status === 204) {
+    return called ? {} : undefined;
+  }
+  if (called.status < 200 || called.status >= 300) {
+    return undefined;
+  }
+  if (typeof called.body !== 'object' || called.body === null || Array.isArray(called.body)) {
+    return undefined;
+  }
+  return called.body as Record<string, unknown>;
+}
+
+async function discordCall(
+  token: string,
+  method: 'GET' | 'POST',
+  path: string,
+  payload?: unknown,
+): Promise<{ status: number; body: unknown } | undefined> {
   if (!token || /[\r\n]/.test(token)) {
     return undefined;
   }
@@ -218,11 +302,99 @@ async function discordSend(
       body: payload !== undefined ? JSON.stringify(payload) : undefined,
       signal: AbortSignal.timeout(20_000),
     });
+    if (response.status === 204) {
+      return { status: 204, body: {} };
+    }
+    const text = await response.text();
+    if (!text) {
+      return { status: response.status, body: undefined };
+    }
+    try {
+      return { status: response.status, body: JSON.parse(text) as unknown };
+    } catch {
+      return { status: response.status, body: undefined };
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function resolveHook(
+  token: string,
+  channelId: string,
+  known: DiscordHook | undefined,
+): Promise<{ hook?: DiscordHook; denied: boolean }> {
+  if (known && snowflake(known.id) && known.token && !/[\r\n\s]/.test(known.token)) {
+    return { hook: { id: known.id, token: known.token }, denied: false };
+  }
+  const listed = await discordCall(token, 'GET', `/channels/${encodeURIComponent(channelId)}/webhooks`);
+  if (!listed) {
+    return { denied: false };
+  }
+  if (listed.status === 401 || listed.status === 403) {
+    return { denied: true };
+  }
+  if (Array.isArray(listed.body)) {
+    for (const item of listed.body) {
+      const hook = asHook(item);
+      if (hook?.name === HOOK_NAME) {
+        return { hook, denied: false };
+      }
+    }
+  }
+  const created = await discordCall(token, 'POST', `/channels/${encodeURIComponent(channelId)}/webhooks`, {
+    name: HOOK_NAME,
+  });
+  if (!created) {
+    return { denied: false };
+  }
+  if (created.status === 401 || created.status === 403) {
+    return { denied: true };
+  }
+  const hook = asHook(created.body);
+  return hook ? { hook, denied: false } : { denied: false };
+}
+
+function asHook(value: unknown): (DiscordHook & { name: string }) | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const row = value as { id?: unknown; token?: unknown; name?: unknown };
+  const id = snowflake(row.id);
+  const token = typeof row.token === 'string' ? row.token.trim() : '';
+  if (!id || !token || /[\r\n\s]/.test(token)) {
+    return undefined;
+  }
+  return { id, token, name: typeof row.name === 'string' ? row.name : '' };
+}
+
+async function executeHook(
+  hook: DiscordHook,
+  content: string,
+  face: DiscordFace,
+  threadId: string,
+): Promise<Record<string, unknown> | undefined> {
+  const params = new URLSearchParams();
+  params.set('wait', 'true');
+  if (threadId) {
+    params.set('thread_id', threadId);
+  }
+  try {
+    const response = await fetch(
+      `${API}/webhooks/${encodeURIComponent(hook.id)}/${encodeURIComponent(hook.token)}?${params.toString()}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          content,
+          username: face.name,
+          avatar_url: face.avatar,
+        }),
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
     if (!response.ok) {
       return undefined;
-    }
-    if (response.status === 204) {
-      return {};
     }
     const body: unknown = await response.json();
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
@@ -232,6 +404,67 @@ async function discordSend(
   } catch {
     return undefined;
   }
+}
+
+function messageFrom(
+  body: Record<string, unknown>,
+  channelId: string,
+  face: DiscordFace,
+): PostedMessage | undefined {
+  const id = snowflake(body.id);
+  if (!id) {
+    return undefined;
+  }
+  const parsed = asChip(body);
+  const chip = parsed ?? talkChip(id, face, textOf(body.content), textOf(body.timestamp));
+  if (chip.tone === 'talk') {
+    chip.name = face.name;
+    chip.avatar = face.avatar;
+  }
+  return {
+    id,
+    channelId: snowflake(body.channel_id) || channelId,
+    guildId: snowflake(body.guild_id),
+    chip,
+  };
+}
+
+function talkChip(id: string, face: DiscordFace, text: string, timestamp: string): Chip {
+  return {
+    id,
+    title: '',
+    screen: '',
+    profileName: '',
+    profileId: '',
+    profileUrl: '',
+    mail: '',
+    quote: '',
+    tone: 'talk',
+    threadId: '',
+    replyCount: 0,
+    timestamp,
+    name: face.name,
+    avatar: face.avatar,
+    text,
+  };
+}
+
+function hookName(value: string): string {
+  return value.replace(/[\r\n]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+}
+
+function profileAvatar(id: string, hash: unknown): string {
+  if (typeof hash === 'string' && /^[A-Za-z0-9_]+$/.test(hash)) {
+    const ext = hash.startsWith('a_') ? 'gif' : 'png';
+    return `https://cdn.discordapp.com/avatars/${id}/${hash}.${ext}`;
+  }
+  let index = 0;
+  try {
+    index = Number((BigInt(id) >> 22n) % 6n);
+  } catch {
+    index = 0;
+  }
+  return `https://cdn.discordapp.com/embed/avatars/${index}.png`;
 }
 
 function snowflake(value: unknown): string {

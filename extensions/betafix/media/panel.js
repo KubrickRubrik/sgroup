@@ -21,6 +21,8 @@
   const pageFixes = document.getElementById('page-fixes');
   const filterErrors = document.getElementById('filter-errors');
   const filterIdeas = document.getElementById('filter-ideas');
+  const filterMessages = document.getElementById('filter-messages');
+  const filterApply = document.getElementById('filter-apply');
   const sortOrder = document.getElementById('sort-order');
   const fontGrow = document.getElementById('font-grow');
   const fontShrink = document.getElementById('font-shrink');
@@ -72,6 +74,10 @@
   let bagsBody = 'boot';
   let showErrors = true;
   let showIdeas = true;
+  let showMessages = true;
+  let draftErrors = true;
+  let draftIdeas = true;
+  let draftMessages = true;
   let sortOldest = false;
   let admins = [];
   let projects = [];
@@ -211,13 +217,38 @@
     fixesView.hidden = true;
   }
 
+  function filtersDirty() {
+    return draftErrors !== showErrors || draftIdeas !== showIdeas || draftMessages !== showMessages;
+  }
+
+  function paintFilter(button, on, noun) {
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    button.classList.toggle('is-off', !on);
+    button.title = (on ? 'Скрыть ' : 'Показать ') + noun;
+  }
+
   function paintToneFilters() {
-    filterErrors.setAttribute('aria-pressed', showErrors ? 'true' : 'false');
-    filterIdeas.setAttribute('aria-pressed', showIdeas ? 'true' : 'false');
-    filterErrors.classList.toggle('is-off', !showErrors);
-    filterIdeas.classList.toggle('is-off', !showIdeas);
-    filterErrors.title = showErrors ? 'Скрыть ошибки' : 'Показать ошибки';
-    filterIdeas.title = showIdeas ? 'Скрыть предложения' : 'Показать предложения';
+    paintFilter(filterErrors, draftErrors, 'ошибки');
+    paintFilter(filterIdeas, draftIdeas, 'предложения');
+    paintFilter(filterMessages, draftMessages, 'сообщения');
+    filterApply.hidden = !filtersDirty();
+  }
+
+  function commitFilters() {
+    if (!filtersDirty()) {
+      paintToneFilters();
+      return;
+    }
+    showErrors = draftErrors;
+    showIdeas = draftIdeas;
+    showMessages = draftMessages;
+    paintToneFilters();
+    vscode.postMessage({
+      type: 'applyFilters',
+      showErrors: showErrors,
+      showIdeas: showIdeas,
+      showMessages: showMessages,
+    });
   }
 
   function paintSort() {
@@ -238,8 +269,8 @@
       }
       article.hidden = !showErrors;
     });
-    chips.querySelectorAll(':scope > .talk').forEach((row) => {
-      row.hidden = false;
+    chips.querySelectorAll('.talk').forEach((row) => {
+      row.hidden = !showMessages && !row.classList.contains('is-fix');
     });
     layoutElbows(chips);
     updateBar();
@@ -247,7 +278,7 @@
 
   function channelItem(chip) {
     if (chip.tone === 'talk') {
-      return replyElement(
+      const row = replyElement(
         {
           id: chip.id,
           name: chip.name,
@@ -256,6 +287,10 @@
         },
         true,
       );
+      if (canOpen(chip)) {
+        bindTalkThread(row, chip.id);
+      }
+      return row;
     }
     return reportElement(chip);
   }
@@ -458,10 +493,6 @@
   }
 
   function appendPillText(pill, chip) {
-    const title = document.createElement('span');
-    title.className = 'pill-label';
-    title.textContent = chip.title;
-    pill.append(title);
     const screen = String(chip.screen || '').trim();
     if (screen) {
       const badge = document.createElement('span');
@@ -524,6 +555,9 @@
     if (node.classList.contains('is-idea')) {
       return '#37beb0';
     }
+    if (node.classList.contains('is-fix')) {
+      return '#6ebea0';
+    }
     if (node.classList.contains('report') || node.classList.contains('is-error')) {
       return '#f2554a';
     }
@@ -546,7 +580,7 @@
       const gapped = index > 0;
       node.classList.toggle('has-gap', gapped);
       const hasStamp = !!node.querySelector(':scope > .body > .stamp');
-      const half = node.classList.contains('report') ? 18 : 11;
+      const half = node.classList.contains('report') || node.classList.contains('is-fix') ? 18 : 11;
       const mid = (gapped ? ROW_GAP : 0) + (hasStamp ? STAMP_BLOCK + BODY_GAP : 0) + half;
       const radius = Math.min(8, Math.max(2, mid - 1));
       const turnY = mid - radius;
@@ -781,8 +815,14 @@
     vscode.postMessage({ type: 'openThread', id: id });
   }
 
+  function threadArticles() {
+    return Array.from(chips.querySelectorAll(':scope > .report, :scope > .talk.is-channel')).filter(
+      (article) => article.querySelector('.chevron') && !article.classList.contains('is-locked'),
+    );
+  }
+
   function openAnswered() {
-    chips.querySelectorAll(':scope > .report').forEach((article) => {
+    chips.querySelectorAll(':scope > .report, :scope > .talk.is-channel').forEach((article) => {
       const id = article.dataset.id;
       if (!id || !article.querySelector('.chevron')) {
         return;
@@ -808,6 +848,18 @@
     }
     const main = document.createElement('div');
     main.className = 'talk-main';
+    if (isBetaFix(reply.text)) {
+      row.classList.add('is-fix');
+      const line = document.createElement('div');
+      line.className = 'chip-row';
+      line.append(fixChip(betaFixUrl(reply.text)));
+      if (channel) {
+        line.append(chatButton(reply.id, 'talk'));
+      }
+      main.append(line);
+      row.append(elbowNode(), main);
+      return row;
+    }
     const head = document.createElement('div');
     head.className = 'talk-head';
     head.append(avatarNode(reply.avatar));
@@ -819,13 +871,15 @@
       head.append(chatButton(reply.id, 'talk'));
     }
     main.append(head);
-    if (isBetaFix(reply.text)) {
-      main.append(fixChip(betaFixUrl(reply.text)));
-    } else if (reply.text) {
+    if (reply.text) {
       main.append(clampButton('talk-text', reply.text));
     }
     row.append(elbowNode(), main);
     return row;
+  }
+
+  function replyShown(reply) {
+    return showMessages || isBetaFix(reply.text);
   }
 
   function isBetaFix(text) {
@@ -839,14 +893,35 @@
     return match ? match[1] : '';
   }
 
+  function checkIcon() {
+    const icon = svg('0 0 24 24', '14', '14');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute(
+      'd',
+      'M9.9997 15.1709L19.1921 5.97852L20.6063 7.39273L9.9997 17.9993L3.63574 11.6354L5.04996 10.2212L9.9997 15.1709Z',
+    );
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    return icon;
+  }
+
   function fixChip(url) {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'talk-fix';
-    button.textContent = 'релизный фикс';
+    const plate = document.createElement('span');
+    plate.className = 'talk-fix-plate';
+    plate.append(checkIcon());
+    const label = document.createElement('span');
+    label.className = 'talk-fix-label';
+    label.textContent = 'релизный фикс';
+    button.append(plate, label);
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.target instanceof Element && event.target.closest('.chevron')) {
+        return;
+      }
       if (!url) {
         return;
       }
@@ -976,12 +1051,20 @@
     const target = replyTargets.find((item) => item.id === id);
     if ((!node || node.hidden) && target && target.tone === 'idea' && !showIdeas) {
       pendingFlash = id;
-      filterIdeas.click();
+      draftIdeas = true;
+      commitFilters();
       return;
     }
     if ((!node || node.hidden) && target && target.tone === 'error' && !showErrors) {
       pendingFlash = id;
-      filterErrors.click();
+      draftErrors = true;
+      commitFilters();
+      return;
+    }
+    if ((!node || node.hidden) && target && target.tone === 'talk' && !showMessages) {
+      pendingFlash = id;
+      draftMessages = true;
+      commitFilters();
       return;
     }
     if (!node) {
@@ -1089,20 +1172,73 @@
     });
   }
 
+  function bindTalkThread(row, id) {
+    if (row.querySelector('.chevron')) {
+      return;
+    }
+    const fix = row.classList.contains('is-fix') ? row.querySelector('.talk-fix') : null;
+    if (fix) {
+      const chevron = document.createElement('span');
+      chevron.className = 'chevron is-collapsed';
+      chevron.append(caretIcon());
+      fix.append(chevron);
+      chevron.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleThread(row, id);
+      });
+      row.classList.add('has-thread');
+      return;
+    }
+    const head = row.querySelector(':scope > .talk-main > .talk-head');
+    if (!head) {
+      return;
+    }
+    const chevron = document.createElement('span');
+    chevron.className = 'chevron is-collapsed';
+    chevron.append(caretIcon());
+    const chat = head.querySelector('.bf-chat');
+    if (chat) {
+      head.insertBefore(chevron, chat);
+    } else {
+      head.append(chevron);
+    }
+    head.addEventListener('click', (event) => {
+      if (event.target instanceof Element && event.target.closest('.bf-chat')) {
+        return;
+      }
+      toggleThread(row, id);
+    });
+    row.classList.add('has-thread');
+  }
+
   function paintThread(article, message) {
     if (article.classList.contains('talk')) {
       const main = article.querySelector(':scope > .talk-main');
       if (!main) {
         return;
       }
-      let box = main.querySelector(':scope > .replies');
+      bindTalkThread(article, message.id);
+      let follow = main.querySelector(':scope > .follow');
+      if (!follow) {
+        follow = document.createElement('div');
+        follow.className = 'follow';
+        main.append(follow);
+      }
+      follow.classList.add('is-open', 'has-replies');
+      article.classList.add('is-open');
+      const chevron = article.querySelector('.chevron');
+      if (chevron) {
+        chevron.classList.remove('is-collapsed');
+      }
+      let box = follow.querySelector(':scope > .replies');
       if (!box || message.mode !== 'prepend') {
         if (box) {
           box.remove();
         }
         box = document.createElement('div');
         box.className = 'replies';
-        main.append(box);
+        follow.append(box);
       }
       fillReplies(box, message);
       return;
@@ -1166,7 +1302,7 @@
       );
       const fragment = document.createDocumentFragment();
       incoming.forEach((reply) => {
-        if (!seen.has(reply.id)) {
+        if (!seen.has(reply.id) && replyShown(reply)) {
           fragment.append(replyElement(reply));
         }
       });
@@ -1179,7 +1315,11 @@
       layoutElbows(box);
       return;
     }
-    incoming.forEach((reply) => box.append(replyElement(reply)));
+    incoming.forEach((reply) => {
+      if (replyShown(reply)) {
+        box.append(replyElement(reply));
+      }
+    });
     layoutElbows(box);
   }
 
@@ -1462,9 +1602,7 @@
   }
 
   function syncCollapse() {
-    const articles = Array.from(chips.querySelectorAll(':scope > .report')).filter(
-      (article) => article.querySelector('.lock-btn') && !article.classList.contains('is-locked'),
-    );
+    const articles = threadArticles();
     const anyOpen = articles.some(
       (article) => article.classList.contains('is-open') || opening.has(article.dataset.id || ''),
     );
@@ -1629,8 +1767,21 @@
       });
     }
     sortOldest = message.sortOldest === true;
-    showErrors = message.showErrors !== false;
-    showIdeas = message.showIdeas !== false;
+    const nextErrors = message.showErrors !== false;
+    const nextIdeas = message.showIdeas !== false;
+    const nextMessages = message.showMessages !== false;
+    const appliedChanged =
+      nextErrors !== showErrors || nextIdeas !== showIdeas || nextMessages !== showMessages;
+    const draftClean =
+      draftErrors === showErrors && draftIdeas === showIdeas && draftMessages === showMessages;
+    showErrors = nextErrors;
+    showIdeas = nextIdeas;
+    showMessages = nextMessages;
+    if (appliedChanged || draftClean) {
+      draftErrors = showErrors;
+      draftIdeas = showIdeas;
+      draftMessages = showMessages;
+    }
     applyFonts(message.fonts);
     renderProfiles();
     renderProjects();
@@ -1708,27 +1859,71 @@
     }
   });
 
-  pageBags.addEventListener('click', () => {
-    page = 'bags';
+  const PAGES = ['bags', 'fixes'];
+  let wheelLock = false;
+
+  function selectPage(next) {
+    page = next;
     paintChrome();
-    updateBar();
+    if (page === 'bags') {
+      updateBar();
+    }
+  }
+
+  pageBags.addEventListener('click', () => {
+    selectPage('bags');
   });
 
   pageFixes.addEventListener('click', () => {
-    page = 'fixes';
-    paintChrome();
+    selectPage('fixes');
   });
 
+  // Horizontal wheel / shift+wheel switches tabs, same sign and lock as the Syn3 pager.
+  document.addEventListener(
+    'wheel',
+    (event) => {
+      if (!sessionOn || PAGES.length < 2) {
+        return;
+      }
+      if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) {
+        return;
+      }
+      event.preventDefault();
+      if (wheelLock) {
+        return;
+      }
+      wheelLock = true;
+      const index = PAGES.indexOf(page);
+      if (index >= 0) {
+        // Wheel up / clockwise → right (next tab). Same sign as shift+wheel deltaX.
+        let next = event.deltaX < 0 ? index + 1 : index - 1;
+        next = ((next % PAGES.length) + PAGES.length) % PAGES.length;
+        selectPage(PAGES[next]);
+      }
+      window.setTimeout(() => {
+        wheelLock = false;
+      }, 320);
+    },
+    { passive: false },
+  );
+
   filterErrors.addEventListener('click', () => {
-    showErrors = !showErrors;
+    draftErrors = !draftErrors;
     paintToneFilters();
-    vscode.postMessage({ type: 'toggleFilter', kind: 'errors' });
   });
 
   filterIdeas.addEventListener('click', () => {
-    showIdeas = !showIdeas;
+    draftIdeas = !draftIdeas;
     paintToneFilters();
-    vscode.postMessage({ type: 'toggleFilter', kind: 'ideas' });
+  });
+
+  filterMessages.addEventListener('click', () => {
+    draftMessages = !draftMessages;
+    paintToneFilters();
+  });
+
+  filterApply.addEventListener('click', () => {
+    commitFilters();
   });
 
   sortOrder.addEventListener('click', () => {
@@ -1750,9 +1945,7 @@
   });
 
   collapseButton.addEventListener('click', () => {
-    const articles = Array.from(chips.querySelectorAll(':scope > .report')).filter(
-      (article) => article.querySelector('.lock-btn') && !article.classList.contains('is-locked'),
-    );
+    const articles = threadArticles();
     const anyOpen = articles.some(
       (article) => article.classList.contains('is-open') || opening.has(article.dataset.id || ''),
     );
