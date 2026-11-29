@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Сборка / установка .vsix одного расширения из extensions/.
 # Запуск: ./sh_vsix.sh [расширение] [package|patch|minor|major|install]
-# Расширение — папка (syn3, beta_fixes) или name из package.json (beta-fixes).
+# Расширение — папка (syn3, betafix) или name из package.json.
 # Артефакты: version/<name>-<version>.vsix. Для syn3 старые version/syngroup-*.vsix тоже входят в baseline.
 if [ -z "${BASH_VERSION:-}" ]; then
     exec /usr/bin/env bash "$0" "$@"
@@ -381,6 +381,23 @@ process.exit(inner.version === ver ? 0 : 1);
 NODE
 }
 
+# Предшественник betafix (другой extension id) держит сериализатор beta.panel.
+# Пока он установлен, новый пакет падает на activate и тулбар не появляется.
+retire_legacy_beta_fixes() {
+    local cli="$1" user_data="$2" ext_dir="$3" profile="$4"
+    if [[ "$PKG_NAME" != "betafix" ]]; then
+        return 0
+    fi
+    local -a args
+    args=("$cli" --user-data-dir "$user_data" --extensions-dir "$ext_dir")
+    if [[ -n "$profile" ]]; then
+        args+=(--profile "$profile")
+    fi
+    args+=(--uninstall-extension easybusy.beta-fixes)
+    echo "→ снимаю easybusy.beta-fixes (старый id, тот же beta.panel)"
+    "${args[@]}" || true
+}
+
 install_vsix_into() {
     local file="$1" cli="$2" kind="$3" user_data="$4" ext_dir="$5" profile="$6"
     local started i ver
@@ -395,6 +412,7 @@ install_vsix_into() {
     if [[ -n "$profile" ]]; then
         echo "→ profile: $profile"
     fi
+    retire_legacy_beta_fixes "$cli" "$user_data" "$ext_dir" "$profile"
     started="$(node -p 'Date.now()')"
     local -a args
     args=("$cli" --user-data-dir "$user_data" --extensions-dir "$ext_dir")
@@ -532,7 +550,7 @@ usage() {
   ./sh_vsix.sh --force <расширение> package перезаписать существующий .vsix
   ./sh_vsix.sh -h|--help
 
-Расширение — папка в extensions/ (syn3, beta_fixes) или name из package.json (beta-fixes).
+Расширение — папка в extensions/ (syn3, betafix) или name из package.json.
 Порядок аргументов любой: ./sh_vsix.sh package syn3 тоже подходит.
 После сборки: install во все экземпляры Cursor (обычный и Cursor-2), затем Reload Window.
 Версии: baseline = max(package.json, max version/<name>-*.vsix); bump пропускает занятые.

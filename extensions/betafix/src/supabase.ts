@@ -22,8 +22,18 @@ export interface ProjectRow {
   token: string;
 }
 
+export interface AdminListItem {
+  id: number;
+  id_profile: number;
+  nickname: string;
+}
+
 export type SessionResult =
   | { ok: true; admin: AdminProfile; links: LinkRow[]; projects: ProjectRow[] }
+  | { ok: false; reason: 'rejected' | 'unavailable' };
+
+export type AdminListResult =
+  | { ok: true; admins: AdminListItem[] }
   | { ok: false; reason: 'rejected' | 'unavailable' };
 
 type RequestResult =
@@ -75,6 +85,25 @@ export async function loadSession(key: string): Promise<SessionResult> {
     .map(asProject)
     .filter((row): row is ProjectRow => row !== undefined);
   return { ok: true, admin, links, projects };
+}
+
+export async function listActiveAdmins(key: string): Promise<AdminListResult> {
+  if (!key || /[\r\n]/.test(key)) {
+    return { ok: false, reason: 'rejected' };
+  }
+  const result = await request(
+    key,
+    '/beta_feedback_admin?select=id,id_profile,nickname,role,active&active=eq.true',
+  );
+  if (!result.ok) {
+    return { ok: false, reason: failureReason(result.status) };
+  }
+  const admins = asArray(result.body)
+    .map(asAdmin)
+    .filter((row): row is AdminProfile => row !== undefined && row.active)
+    .map((row) => ({ id: row.id, id_profile: row.id_profile, nickname: row.nickname }))
+    .sort((a, b) => a.nickname.localeCompare(b.nickname, 'ru') || a.id - b.id);
+  return { ok: true, admins };
 }
 
 function failureReason(status: number): 'rejected' | 'unavailable' {

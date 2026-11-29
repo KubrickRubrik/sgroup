@@ -1,8 +1,8 @@
 {
-  "name": "beta-fixes",
-  "displayName": "beta_fixes",
+  "name": "betafix",
+  "displayName": "BetaFix",
   "description": "Сообщения канала Discord в правой колонке.",
-  "version": "0.1.13",
+  "version": "0.4.3",
   "publisher": "easybusy",
   "license": "MIT",
   "engines": {
@@ -13,15 +13,16 @@
   ],
   "main": "./dist/extension.js",
   "activationEvents": [
-    "onCommand:beta.init",
+    "onCommand:betafix.init",
+    "onWebviewPanel:betafix.panel",
     "onWebviewPanel:beta.panel"
   ],
   "contributes": {
     "commands": [
       {
-        "command": "beta.init",
+        "command": "betafix.init",
         "title": "init",
-        "category": "beta"
+        "category": "BetaFix"
       }
     ]
   },

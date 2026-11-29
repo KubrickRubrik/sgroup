@@ -14,8 +14,8 @@ interface EditorLayout {
 }
 
 export class BetaColumn implements vscode.WebviewPanelSerializer, vscode.Disposable {
-  static readonly viewType = 'beta.panel';
-  static readonly title = 'beta_fixes';
+  static readonly viewType = 'betafix.panel';
+  static readonly title = 'BetaFix';
 
   private panel?: vscode.WebviewPanel;
   private session?: vscode.Disposable;
@@ -60,7 +60,7 @@ export class BetaColumn implements vscode.WebviewPanelSerializer, vscode.Disposa
   private async openInner(): Promise<void> {
     const folder = workspaceFolder();
     if (!folder) {
-      void vscode.window.showErrorMessage('beta: откройте папку воркспейса');
+      void vscode.window.showErrorMessage('BetaFix: откройте папку воркспейса');
       return;
     }
     if (this.panel) {
@@ -79,7 +79,7 @@ export class BetaColumn implements vscode.WebviewPanelSerializer, vscode.Disposa
       await vscode.commands.executeCommand('workbench.action.newGroupRight');
       const group = vscode.window.tabGroups.activeTabGroup;
       if (group.tabs.length > 0) {
-        void vscode.window.showErrorMessage('beta: не удалось создать пустую колонку справа от кода');
+        void vscode.window.showErrorMessage('BetaFix: не удалось создать пустую колонку справа от кода');
         return;
       }
       const panel = vscode.window.createWebviewPanel(
@@ -101,12 +101,14 @@ export class BetaColumn implements vscode.WebviewPanelSerializer, vscode.Disposa
         });
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'beta: не удалось открыть панель';
+      const message = error instanceof Error ? error.message : 'BetaFix: не удалось открыть панель';
       void vscode.window.showErrorMessage(message);
     }
   }
 
   private adopt(panel: vscode.WebviewPanel, folder: vscode.Uri): void {
+    panel.title = BetaColumn.title;
+    panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'media', 'icons', 'feedback-line.svg');
     this.panel = panel;
     this.session?.dispose();
     this.session = attachBetaPanel(panel, folder, this.extensionUri);

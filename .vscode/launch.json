@@ -14,14 +14,14 @@
       "preLaunchTask": "npm: compile"
     },
     {
-      "name": "Run beta_fixes",
+      "name": "Run BetaFix",
       "type": "extensionHost",
       "request": "launch",
       "args": [
-        "--extensionDevelopmentPath=${workspaceFolder}/extensions/beta_fixes"
+        "--extensionDevelopmentPath=${workspaceFolder}/extensions/betafix"
       ],
       "outFiles": [
-        "${workspaceFolder}/extensions/beta_fixes/dist/**/*.js"
+        "${workspaceFolder}/extensions/betafix/dist/**/*.js"
       ],
       "preLaunchTask": "npm: compile"
     },
@@ -31,11 +31,11 @@
       "request": "launch",
       "args": [
         "--extensionDevelopmentPath=${workspaceFolder}/extensions/syn3",
-        "--extensionDevelopmentPath=${workspaceFolder}/extensions/beta_fixes"
+        "--extensionDevelopmentPath=${workspaceFolder}/extensions/betafix"
       ],
       "outFiles": [
         "${workspaceFolder}/extensions/syn3/dist/**/*.js",
-        "${workspaceFolder}/extensions/beta_fixes/dist/**/*.js"
+        "${workspaceFolder}/extensions/betafix/dist/**/*.js"
       ],
       "preLaunchTask": "npm: compile"
     }

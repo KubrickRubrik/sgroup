@@ -1,0 +1,231 @@
+import * as vscode from 'vscode';
+import type { AdminProfile, LinkRow, ProjectRow } from './supabase';
+
+const FONT_MIN = 0.6;
+const FONT_MAX = 2;
+const FONT_STEP = 0.05;
+const SCALE_MIN = 1;
+const SCALE_MAX = 5;
+const SCALE_STEP = 0.1;
+
+export interface ProfilePrefs {
+  activeProjectId: number | null;
+  fontPage: number;
+  fontChip: number;
+  fontQuote: number;
+  fontScale: number;
+  /** Open profile links in Cursor Simple Browser. Off asks, then opens the system browser. */
+  openLinksInCursor: boolean;
+  locks: string[];
+}
+
+export interface BetaConfig {
+  key: string;
+  admin: AdminProfile;
+  links: LinkRow[];
+  projects: ProjectRow[];
+  activeProjectId: number | null;
+  profiles: Record<string, ProfilePrefs>;
+}
+
+export interface StoredSession {
+  key: string;
+  activeProjectId: number | null;
+  profiles: Record<string, ProfilePrefs>;
+}
+
+export type FontField = 'fontPage' | 'fontChip' | 'fontQuote' | 'fontScale';
+
+export function defaultPrefs(activeProjectId: number | null = null): ProfilePrefs {
+  return {
+    activeProjectId,
+    fontPage: 1,
+    fontChip: 1,
+    fontQuote: 1,
+    fontScale: 1,
+    openLinksInCursor: true,
+    locks: [],
+  };
+}
+
+export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
+  return {
+    activeProjectId: prefs.activeProjectId,
+    fontPage: prefs.fontPage,
+    fontChip: prefs.fontChip,
+    fontQuote: prefs.fontQuote,
+    fontScale: prefs.fontScale,
+    openLinksInCursor: prefs.openLinksInCursor,
+    locks: [...prefs.locks],
+  };
+}
+
+export function isFontField(value: string): value is FontField {
+  return value === 'fontPage' || value === 'fontChip' || value === 'fontQuote' || value === 'fontScale';
+}
+
+export function applyFont(prefs: ProfilePrefs, field: FontField, value: number): ProfilePrefs {
+  const next = clonePrefs(prefs);
+  if (field === 'fontScale') {
+    next.fontScale = snap(value, SCALE_MIN, SCALE_MAX, SCALE_STEP);
+  } else {
+    next[field] = snap(value, FONT_MIN, FONT_MAX, FONT_STEP);
+  }
+  return next;
+}
+
+export function prefsFor(
+  profiles: Record<string, ProfilePrefs>,
+  idProfile: number,
+  legacyProjectId: number | null,
+): ProfilePrefs {
+  const found = profiles[String(idProfile)];
+  if (found) {
+    return clonePrefs(found);
+  }
+  return defaultPrefs(legacyProjectId);
+}
+
+export function pickProject(projects: ProjectRow[], activeProjectId: number | null): ProjectRow | undefined {
+  if (projects.length === 0) {
+    return undefined;
+  }
+  if (activeProjectId !== null) {
+    const saved = projects.find((project) => project.id === activeProjectId);
+    if (saved) {
+      return saved;
+    }
+  }
+  return projects.reduce((best, project) => (project.id < best.id ? project : best));
+}
+
+export async function readConfig(folder: vscode.Uri): Promise<StoredSession | undefined> {
+  try {
+    const raw = await vscode.workspace.fs.readFile(configUri(folder));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
+    const row = asRecord(parsed);
+    if (!row || typeof row.key !== 'string') {
+      return undefined;
+    }
+    const key = row.key.trim();
+    if (!key) {
+      return undefined;
+    }
+    return {
+      key,
+      activeProjectId: asInt(row.activeProjectId),
+      profiles: readProfiles(row.profiles),
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export async function writeConfig(folder: vscode.Uri, config: BetaConfig): Promise<void> {
+  const dir = vscode.Uri.joinPath(folder, '.beta');
+  await vscode.workspace.fs.createDirectory(dir);
+  const body = `${JSON.stringify(config, null, 2)}\n`;
+  await vscode.workspace.fs.writeFile(configUri(folder), new TextEncoder().encode(body));
+}
+
+function readProfiles(value: unknown): Record<string, ProfilePrefs> {
+  const row = asRecord(value);
+  if (!row) {
+    return {};
+  }
+  const profiles: Record<string, ProfilePrefs> = {};
+  for (const [key, item] of Object.entries(row)) {
+    if (!/^\d+$/.test(key)) {
+      continue;
+    }
+    profiles[key] = normalizePrefs(item);
+  }
+  return profiles;
+}
+
+function normalizePrefs(value: unknown): ProfilePrefs {
+  const row = asRecord(value);
+  const base = defaultPrefs(null);
+  if (!row) {
+    return base;
+  }
+  return {
+    activeProjectId: asInt(row.activeProjectId),
+    fontPage: snap(asNum(row.fontPage, base.fontPage), FONT_MIN, FONT_MAX, FONT_STEP),
+    fontChip: snap(asNum(row.fontChip, base.fontChip), FONT_MIN, FONT_MAX, FONT_STEP),
+    fontQuote: snap(asNum(row.fontQuote, base.fontQuote), FONT_MIN, FONT_MAX, FONT_STEP),
+    fontScale: snap(asNum(row.fontScale, base.fontScale), SCALE_MIN, SCALE_MAX, SCALE_STEP),
+    openLinksInCursor: asBool(row.openLinksInCursor, base.openLinksInCursor),
+    locks: asLocks(row.locks),
+  };
+}
+
+function snap(value: number, min: number, max: number, step: number): number {
+  if (!Number.isFinite(value)) {
+    return min <= 1 && max >= 1 ? 1 : min;
+  }
+  const clamped = Math.min(max, Math.max(min, value));
+  const snapped = Math.round(clamped / step) * step;
+  return Number(snapped.toFixed(2));
+}
+
+function configUri(folder: vscode.Uri): vscode.Uri {
+  return vscode.Uri.joinPath(folder, '.beta', 'config.json');
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    return value as Record<string, unknown>;
+  }
+  return undefined;
+}
+
+function asInt(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed)) {
+      return parsed;
+    }
+  }
+  return null;
+}
+
+function asBool(value: unknown, fallback: boolean): boolean {
+  return typeof value === 'boolean' ? value : fallback;
+}
+
+function asNum(value: unknown, fallback: number): number {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value);
+    if (Number.isFinite(parsed)) {
+      return parsed;
+    }
+  }
+  return fallback;
+}
+
+function asLocks(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const seen = new Set<string>();
+  const locks: string[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      continue;
+    }
+    const id = item.trim();
+    if (!id || seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    locks.push(id);
+  }
+  return locks;
+}

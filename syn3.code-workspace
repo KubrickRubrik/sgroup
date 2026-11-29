@@ -5,8 +5,8 @@
       "path": "extensions/syn3"
     },
     {
-      "name": "beta_fixes",
-      "path": "extensions/beta_fixes"
+      "name": "BetaFix",
+      "path": "extensions/betafix"
     }
   ],
   "launch": {
@@ -18,11 +18,11 @@
         "request": "launch",
         "args": [
           "--extensionDevelopmentPath=${workspaceFolder:syn3}",
-          "--extensionDevelopmentPath=${workspaceFolder:beta_fixes}"
+          "--extensionDevelopmentPath=${workspaceFolder:BetaFix}"
         ],
         "outFiles": [
           "${workspaceFolder:syn3}/dist/**/*.js",
-          "${workspaceFolder:beta_fixes}/dist/**/*.js"
+          "${workspaceFolder:BetaFix}/dist/**/*.js"
         ],
         "preLaunchTask": "compile extensions"
       }

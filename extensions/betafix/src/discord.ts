@@ -1,19 +1,27 @@
 const API = 'https://discord.com/api/v10';
-const PAGE = 10;
+export const PAGE = 10;
 const THREAD_INITIAL = 3;
 const THREAD_PAGE = 5;
 const USER_TYPES = new Set([0, 19, 20, 23]);
+const ERROR_TITLE = 'Ошибка в бете';
+const IDEA_TITLE = 'Предложение по бете';
 
 export interface Chip {
   id: string;
   title: string;
   screen: string;
+  profileName: string;
+  profileId: string;
+  profileUrl: string;
   mail: string;
   quote: string;
-  tone: 'error' | 'idea';
+  tone: 'error' | 'idea' | 'talk';
   threadId: string;
   replyCount: number;
   timestamp: string;
+  name: string;
+  avatar: string;
+  text: string;
 }
 
 export interface Reply {
@@ -26,6 +34,8 @@ export interface Reply {
 export interface MessagePage {
   chips: Chip[];
   hasMore: boolean;
+  oldestId: string;
+  newestId: string;
 }
 
 export interface ThreadPage {
@@ -40,12 +50,14 @@ interface TimedReply extends Reply {
 export async function listMessages(
   token: string,
   channelId: string,
-  before?: string,
+  cursor?: { before?: string; after?: string },
 ): Promise<{ ok: true; page: MessagePage } | { ok: false }> {
   const params = new URLSearchParams();
   params.set('limit', String(PAGE));
-  if (before) {
-    params.set('before', before);
+  if (cursor?.before) {
+    params.set('before', cursor.before);
+  } else if (cursor?.after) {
+    params.set('after', cursor.after);
   }
   const body = await getMessages(token, channelId, params);
   if (!body) {
@@ -55,7 +67,15 @@ export async function listMessages(
     .map(asChip)
     .filter((chip): chip is Chip => chip !== undefined)
     .sort(byTimeThenId);
-  return { ok: true, page: { chips, hasMore: body.length === PAGE } };
+  return {
+    ok: true,
+    page: {
+      chips,
+      hasMore: body.length === PAGE,
+      oldestId: messageId(body[body.length - 1]),
+      newestId: messageId(body[0]),
+    },
+  };
 }
 
 export async function listThreadReplies(
@@ -124,17 +144,56 @@ function asChip(value: unknown): Chip | undefined {
   const embed = firstEmbed(row.embeds);
   const title = textOf(embed?.title);
   const thread = threadOf(row.thread);
+  const timestamp = typeof row.timestamp === 'string' ? row.timestamp : '';
+  if (title === ERROR_TITLE || title === IDEA_TITLE) {
+    const profile = profileOf(embed);
+    return {
+      id: row.id,
+      title,
+      screen: fieldValue(embed?.fields, 'Экран'),
+      profileName: profile.name,
+      profileId: profile.id,
+      profileUrl: profile.url,
+      mail: fieldValue(embed?.fields, 'Почта для ответа'),
+      quote: quoteAfter(textOf(embed?.description)),
+      tone: title === IDEA_TITLE ? 'idea' : 'error',
+      threadId: thread.id,
+      replyCount: thread.replyCount,
+      timestamp,
+      name: '',
+      avatar: '',
+      text: '',
+    };
+  }
+  const reply = asReply(value);
+  if (!reply) {
+    return undefined;
+  }
   return {
-    id: row.id,
-    title: title || 'пусто',
-    screen: fieldValue(embed?.fields, 'Экран'),
-    mail: fieldValue(embed?.fields, 'Почта для ответа'),
-    quote: quoteAfter(textOf(embed?.description)),
-    tone: title === 'Предложение по бете' ? 'idea' : 'error',
+    id: reply.id,
+    title: '',
+    screen: '',
+    profileName: '',
+    profileId: '',
+    profileUrl: '',
+    mail: '',
+    quote: '',
+    tone: 'talk',
     threadId: thread.id,
     replyCount: thread.replyCount,
-    timestamp: typeof row.timestamp === 'string' ? row.timestamp : '',
+    timestamp: reply.timestamp,
+    name: reply.name,
+    avatar: reply.avatar,
+    text: reply.text,
   };
+}
+
+function messageId(value: unknown): string {
+  if (typeof value !== 'object' || value === null) {
+    return '';
+  }
+  const id = (value as { id?: unknown }).id;
+  return typeof id === 'string' ? id : '';
 }
 
 function asReply(value: unknown): TimedReply | undefined {
@@ -185,19 +244,84 @@ function textOf(value: unknown): string {
 }
 
 function fieldValue(fields: unknown, name: string): string {
+  return fieldByNames(fields, [name]);
+}
+
+function fieldByNames(fields: unknown, names: string[]): string {
   if (!Array.isArray(fields)) {
     return '';
   }
+  const want = new Set(names.map(normFieldName));
   for (const field of fields) {
     if (typeof field !== 'object' || field === null) {
       continue;
     }
     const row = field as { name?: unknown; value?: unknown };
-    if (row.name === name && typeof row.value === 'string') {
+    if (typeof row.name !== 'string' || typeof row.value !== 'string') {
+      continue;
+    }
+    if (want.has(normFieldName(row.name))) {
       return row.value.trim();
     }
   }
   return '';
+}
+
+function normFieldName(value: string): string {
+  return value.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
+}
+
+function profileOf(embed: { description?: unknown; fields?: unknown } | undefined): {
+  name: string;
+  id: string;
+  url: string;
+} {
+  const fields = embed?.fields;
+  let name = fieldByNames(fields, ['Имя профиля', 'profile_name', 'Профиль']);
+  let id = fieldByNames(fields, ['id_profile', 'id profile', 'ID профиля']);
+  const lines = [textOf(embed?.description), ...fieldTexts(fields)].join('\n');
+  if (!name || !id) {
+    name = name || metaLine(lines, /^profile_name:\s*(.*)$/im) || metaLine(lines, /^имя профиля:\s*(.*)$/im);
+    id = id || metaLine(lines, /^id_profile:\s*(.*)$/im);
+  }
+  const url =
+    httpUrl(fieldByNames(fields, ['Ссылка на профиль', 'profile_url', 'profile link'])) ||
+    httpUrl(metaLine(lines, /^profile_url:\s*(.*)$/im)) ||
+    httpUrl(metaLine(lines, /^ссылка на профиль:\s*(.*)$/im));
+  if (!name || name === '—' || !id || id === '—') {
+    return { name: '', id: '', url: '' };
+  }
+  return { name, id, url };
+}
+
+function httpUrl(value: string): string {
+  const match = value.trim().match(/https?:\/\/[^\s<>)"']+/i);
+  if (!match) {
+    return '';
+  }
+  return match[0].replace(/[.,;]+$/, '');
+}
+
+function fieldTexts(fields: unknown): string[] {
+  if (!Array.isArray(fields)) {
+    return [];
+  }
+  const out: string[] = [];
+  for (const field of fields) {
+    if (typeof field !== 'object' || field === null) {
+      continue;
+    }
+    const row = field as { value?: unknown };
+    if (typeof row.value === 'string' && row.value.trim()) {
+      out.push(row.value);
+    }
+  }
+  return out;
+}
+
+function metaLine(text: string, re: RegExp): string {
+  const match = re.exec(text);
+  return match ? (match[1] || '').trim() : '';
 }
 
 function quoteAfter(description: string): string {
