@@ -40,6 +40,13 @@
   const explorerButton = document.getElementById('toolbar-explorer');
   const settingsButton = document.getElementById('toolbar-settings');
   const notices = document.getElementById('bf-notices');
+  const talkForm = document.getElementById('bf-talk');
+  const talkTargets = document.getElementById('bf-talk-targets');
+  const talkFix = document.getElementById('bf-talk-fix');
+  const talkInput = document.getElementById('bf-talk-input');
+  const talkBar = document.getElementById('bf-talk-bar');
+  const talkThumb = document.getElementById('bf-talk-thumb');
+  const talkSend = document.getElementById('bf-talk-send');
 
   const GLYPH =
     'M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z';
@@ -76,6 +83,11 @@
   const userClosed = new Set();
   const locks = new Set();
   const loadedThreads = new Set();
+  let talkBusy = false;
+  let pendingFlash = '';
+  let flashTimer = 0;
+  /** @type {{ id: string, tone: 'error' | 'idea' | 'talk' }[]} */
+  let replyTargets = [];
   const LOCK_CLOSED =
     'M13 7h.5c.83 0 1.5.67 1.5 1.5v5c0 .83-.67 1.5-1.5 1.5h-8c-.83 0-1.5-.67-1.5-1.5v-5C3.5 7.67 4.17 7 5 7H5.5V5.5C5.5 3.57 7.07 2 9 2s3.5 1.57 3.5 3.5V7zm-5.5 0h4V5.5c0-1.1-.9-2-2-2s-2 .9-2 2V7zM5 8.5v5h8v-5H5z';
   const LOCK_OPEN =
@@ -91,6 +103,18 @@
     'M12.8659 3.00017L22.3922 19.5002C22.6684 19.9785 22.5045 20.5901 22.0262 20.8662C21.8742 20.954 21.7017 21.0002 21.5262 21.0002H2.47363C1.92135 21.0002 1.47363 20.5525 1.47363 20.0002C1.47363 19.8246 1.51984 19.6522 1.60761 19.5002L11.1339 3.00017C11.41 2.52187 12.0216 2.358 12.4999 2.63414C12.6519 2.72191 12.7782 2.84815 12.8659 3.00017ZM4.20568 19.0002H19.7941L11.9999 5.50017L4.20568 19.0002ZM10.9999 16.0002H12.9999V18.0002H10.9999V16.0002ZM10.9999 9.00017H12.9999V14.0002H10.9999V9.00017Z';
   const NOTICE_INFO =
     'M9.9997 15.1709L19.1921 5.97852L20.6063 7.39273L9.9997 17.9993L3.63574 11.6354L5.04996 10.2212L9.9997 15.1709Z';
+  const CHAT_ICON =
+    'M5.76282 17H20V5H4V18.3851L5.76282 17ZM6.45455 19L2 22.5V4C2 3.44772 2.44772 3 3 3H21C21.5523 3 22 3.44772 22 4V18C22 18.5523 21.5523 19 21 19H6.45455Z';
+  const SEND_ICON =
+    'M1.94607 9.31531C1.42353 9.14113 1.4194 8.8601 1.95682 8.68096L21.043 2.31889C21.5715 2.14273 21.8746 2.43854 21.7265 2.95682L16.2733 22.0431C16.1223 22.5715 15.8177 22.5899 15.5944 22.0875L11.9999 13.9999L17.9999 5.99993L9.99992 11.9999L1.94607 9.31531Z';
+  const LOADER_ICON =
+    'M12 2C12.5523 2 13 2.44772 13 3V6C13 6.55228 12.5523 7 12 7C11.4477 7 11 6.55228 11 6V3C11 2.44772 11.4477 2 12 2ZM12 17C12.5523 17 13 17.4477 13 18V21C13 21.5523 12.5523 22 12 22C11.4477 22 11 21.5523 11 21V18C11 17.4477 11.4477 17 12 17ZM22 12C22 12.5523 21.5523 13 21 13H18C17.4477 13 17 12.5523 17 12C17 11.4477 17.4477 11 18 11H21C21.5523 11 22 11.4477 22 12ZM7 12C7 12.5523 6.55228 13 6 13H3C2.44772 13 2 12.5523 2 12C2 11.4477 2.44772 11 3 11H6C6.55228 11 7 11.4477 7 12ZM19.0711 19.0711C18.6805 19.4616 18.0474 19.4616 17.6569 19.0711L15.5355 16.9497C15.145 16.5592 15.145 15.9261 15.5355 15.5355C15.9261 15.145 16.5592 15.145 16.9497 15.5355L19.0711 17.6569C19.4616 18.0474 19.4616 18.6805 19.0711 19.0711ZM8.46447 8.46447C8.07394 8.85499 7.44078 8.85499 7.05025 8.46447L4.92893 6.34315C4.53841 5.95262 4.53841 5.31946 4.92893 4.92893C5.31946 4.53841 5.95262 4.53841 6.34315 4.92893L8.46447 7.05025C8.85499 7.44078 8.85499 8.07394 8.46447 8.46447ZM4.92893 19.0711C4.53841 18.6805 4.53841 18.0474 4.92893 17.6569L7.05025 15.5355C7.44078 15.145 8.07394 15.145 8.46447 15.5355C8.85499 15.9261 8.85499 16.5592 8.46447 16.9497L6.34315 19.0711C5.95262 19.4616 5.31946 19.4616 4.92893 19.0711ZM15.5355 8.46447C15.145 8.07394 15.145 7.44078 15.5355 7.05025L17.6569 4.92893C18.0474 4.53841 18.6805 4.53841 19.0711 4.92893C19.4616 5.31946 19.4616 5.95262 19.0711 6.34315L16.9497 8.46447C16.5592 8.85499 15.9261 8.85499 15.5355 8.46447Z';
+  const KIND = {
+    error: { one: 'ошибку', many: 'ошибки', item: 'ошибка' },
+    idea: { one: 'предложение', many: 'предложения', item: 'предложение' },
+    talk: { one: 'сообщение', many: 'сообщения', item: 'сообщение' },
+  };
+  const KIND_ORDER = ['error', 'idea', 'talk'];
 
   function noticeButton(className, label, pathD) {
     const button = document.createElement('button');
@@ -223,12 +247,15 @@
 
   function channelItem(chip) {
     if (chip.tone === 'talk') {
-      return replyElement({
-        id: chip.id,
-        name: chip.name,
-        avatar: chip.avatar,
-        text: chip.text,
-      });
+      return replyElement(
+        {
+          id: chip.id,
+          name: chip.name,
+          avatar: chip.avatar,
+          text: chip.text,
+        },
+        true,
+      );
     }
     return reportElement(chip);
   }
@@ -240,6 +267,7 @@
     paintToneFilters();
     paintSort();
     if (!sessionOn) {
+      syncTalkForm();
       return;
     }
     const onFixes = page === 'fixes';
@@ -247,10 +275,19 @@
     if (onFixes) {
       status.hidden = true;
       listView.hidden = true;
+      syncTalkForm();
       return;
     }
     status.hidden = bagsBody !== 'status';
     listView.hidden = bagsBody === 'status';
+    syncTalkForm();
+  }
+
+  function syncTalkForm() {
+    if (!talkForm) {
+      return;
+    }
+    talkForm.hidden = !sessionOn || page !== 'bags' || listView.hidden;
   }
 
   function showAuth(error, busy) {
@@ -630,6 +667,7 @@
     const article = document.createElement('article');
     article.className = 'report is-' + (chip.tone === 'idea' ? 'idea' : 'error');
     article.dataset.id = chip.id;
+    article.dataset.tone = chip.tone === 'idea' ? 'idea' : 'error';
     article.hidden = chip.tone === 'idea' ? !showIdeas : !showErrors;
     const pill = document.createElement(canOpen(chip) ? 'button' : 'div');
     pill.className = 'pill';
@@ -669,6 +707,7 @@
     if (typeof chip.threadId === 'string' && chip.threadId.length > 0) {
       chipRow.append(lockButton(chip.id));
     }
+    chipRow.append(chatButton(chip.id, article.dataset.tone || 'error'));
     const body = document.createElement('div');
     body.className = 'body';
     const stampText = formatStamp(chip.timestamp);
@@ -760,10 +799,13 @@
     });
   }
 
-  function replyElement(reply) {
+  function replyElement(reply, channel) {
     const row = document.createElement('div');
-    row.className = 'talk';
+    row.className = 'talk' + (channel ? ' is-channel' : '');
     row.dataset.id = reply.id;
+    if (channel) {
+      row.dataset.tone = 'talk';
+    }
     const main = document.createElement('div');
     main.className = 'talk-main';
     const head = document.createElement('div');
@@ -773,12 +815,259 @@
     name.className = 'talk-name';
     name.textContent = reply.name;
     head.append(name);
+    if (channel) {
+      head.append(chatButton(reply.id, 'talk'));
+    }
     main.append(head);
-    if (reply.text) {
+    if (isBetaFix(reply.text)) {
+      main.append(fixChip(betaFixUrl(reply.text)));
+    } else if (reply.text) {
       main.append(clampButton('talk-text', reply.text));
     }
     row.append(elbowNode(), main);
     return row;
+  }
+
+  function isBetaFix(text) {
+    return String(text || '')
+      .split('\n')
+      .some((line) => line.trim() === 'beta_fix');
+  }
+
+  function betaFixUrl(text) {
+    const match = String(text || '').match(/\[релизный фикс\]\((https?:\/\/[^)\s]+)\)/i);
+    return match ? match[1] : '';
+  }
+
+  function fixChip(url) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'talk-fix';
+    button.textContent = 'релизный фикс';
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!url) {
+        return;
+      }
+      vscode.postMessage({ type: 'confirmOpenLinkUrl', url: url });
+    });
+    return button;
+  }
+
+  function iconButton(className, label, pathD, width) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = className;
+    button.title = label;
+    button.setAttribute('aria-label', label);
+    const icon = svg('0 0 24 24', width, width);
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', pathD);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    button.append(icon);
+    return button;
+  }
+
+  function chatButton(id, tone) {
+    const button = iconButton('bf-chat', 'Ответить', CHAT_ICON, '16');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const kind = tone === 'idea' || tone === 'talk' ? tone : 'error';
+      if (event.ctrlKey || event.metaKey) {
+        const index = replyTargets.findIndex((item) => item.id === id);
+        if (index >= 0) {
+          replyTargets.splice(index, 1);
+        } else {
+          replyTargets.push({ id: id, tone: kind, n: nextTargetNumber(kind) });
+        }
+      } else {
+        replyTargets = [{ id: id, tone: kind, n: 1 }];
+      }
+      paintTargets();
+    });
+    return button;
+  }
+
+  function paintTargets() {
+    syncReplyMarks();
+    if (!talkTargets) {
+      return;
+    }
+    talkTargets.replaceChildren();
+    if (replyTargets.length === 0) {
+      talkTargets.hidden = true;
+      return;
+    }
+    talkTargets.hidden = false;
+    if (replyTargets.length === 1) {
+      const target = replyTargets[0];
+      const lead = document.createElement('span');
+      lead.textContent = 'Отвечаем на';
+      talkTargets.append(lead, targetChip(target, KIND[target.tone].one));
+      return;
+    }
+    const present = KIND_ORDER.filter((kind) => replyTargets.some((item) => item.tone === kind));
+    const lead = document.createElement('span');
+    lead.textContent = 'Отвечаем на ' + present.map((kind) => KIND[kind].many).join('/') + ':';
+    talkTargets.append(lead);
+    replyTargets.forEach((target) => {
+      talkTargets.append(targetChip(target, KIND[target.tone].item + '-' + target.n));
+    });
+  }
+
+  function syncReplyMarks() {
+    const ids = new Set(replyTargets.map((item) => item.id));
+    chips.querySelectorAll(':scope > .report, :scope > .talk.is-channel').forEach((node) => {
+      node.classList.toggle('is-reply', ids.has(node.dataset.id || ''));
+    });
+  }
+
+  function nextTargetNumber(kind) {
+    let max = 0;
+    replyTargets.forEach((item) => {
+      if (item.tone === kind && item.n > max) {
+        max = item.n;
+      }
+    });
+    return max + 1;
+  }
+
+  function targetChip(target, label) {
+    const chip = document.createElement('span');
+    chip.className = 'bf-talk-chip';
+    chip.append(targetLink(label), targetClose(target.id));
+    chip.addEventListener('click', (event) => {
+      event.preventDefault();
+      flashChip(target.id);
+    });
+    return chip;
+  }
+
+  function targetLink(label) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bf-talk-link';
+    button.textContent = label;
+    return button;
+  }
+
+  function targetClose(id) {
+    const button = iconButton('bf-talk-x', 'Убрать', NOTICE_CLOSE, '12');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      replyTargets = replyTargets.filter((item) => item.id !== id);
+      paintTargets();
+    });
+    return button;
+  }
+
+  function channelNode(id) {
+    return chips.querySelector(
+      ':scope > .report[data-id="' + cssEscape(id) + '"], :scope > .talk[data-id="' + cssEscape(id) + '"]',
+    );
+  }
+
+  function flashChip(id) {
+    const node = channelNode(id);
+    const target = replyTargets.find((item) => item.id === id);
+    if ((!node || node.hidden) && target && target.tone === 'idea' && !showIdeas) {
+      pendingFlash = id;
+      filterIdeas.click();
+      return;
+    }
+    if ((!node || node.hidden) && target && target.tone === 'error' && !showErrors) {
+      pendingFlash = id;
+      filterErrors.click();
+      return;
+    }
+    if (!node) {
+      return;
+    }
+    if (node.hidden) {
+      node.hidden = false;
+    }
+    node.scrollIntoView({ block: 'nearest' });
+    chips.querySelectorAll('.is-flash').forEach((item) => item.classList.remove('is-flash'));
+    void node.offsetWidth;
+    node.classList.add('is-flash');
+    window.clearTimeout(flashTimer);
+    flashTimer = window.setTimeout(() => node.classList.remove('is-flash'), 1200);
+  }
+
+  function pruneTargets() {
+    replyTargets = replyTargets.filter((item) => channelNode(item.id));
+    paintTargets();
+  }
+
+  function syncTalk() {
+    paintTalkSend();
+    if (!talkSend || !talkInput) {
+      return;
+    }
+    talkSend.disabled = talkBusy || !talkInput.value.trim();
+    resizeTalk();
+  }
+
+  function paintTalkSend() {
+    if (!talkSend) {
+      return;
+    }
+    const mode = talkBusy ? 'loader' : 'send';
+    talkSend.classList.toggle('is-sending', talkBusy);
+    talkSend.setAttribute('aria-busy', talkBusy ? 'true' : 'false');
+    talkSend.setAttribute('aria-label', talkBusy ? 'Отправка' : 'Отправить');
+    if (talkSend.dataset.icon === mode && talkSend.firstChild) {
+      return;
+    }
+    const icon = svg('0 0 24 24', '18', '18');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', talkBusy ? LOADER_ICON : SEND_ICON);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    talkSend.replaceChildren(icon);
+    talkSend.dataset.icon = mode;
+  }
+
+  function resizeTalk() {
+    if (!talkInput || !talkBar || !talkThumb) {
+      return;
+    }
+    const line = 18;
+    const pad = 12;
+    const max = line * 6 + pad;
+    talkInput.style.height = 'auto';
+    const full = talkInput.scrollHeight;
+    const over = full > max + 1;
+    talkInput.style.height = Math.max(30, over ? max : full) + 'px';
+    talkInput.style.overflowY = over ? 'auto' : 'hidden';
+    updateOverlay(talkInput, talkBar, talkThumb);
+  }
+
+  function clearTalk() {
+    replyTargets = [];
+    if (talkInput) {
+      talkInput.value = '';
+    }
+    paintTargets();
+    syncTalk();
+  }
+
+  function sendTalk() {
+    if (talkBusy || !talkInput || !talkInput.value.trim()) {
+      return;
+    }
+    talkBusy = true;
+    syncTalk();
+    vscode.postMessage({
+      type: 'send',
+      text: talkInput.value,
+      targetIds: replyTargets.map((item) => item.id),
+      betaFix: !!(talkFix && talkFix.checked),
+    });
   }
 
   function threadLoadNode(id) {
@@ -801,6 +1090,24 @@
   }
 
   function paintThread(article, message) {
+    if (article.classList.contains('talk')) {
+      const main = article.querySelector(':scope > .talk-main');
+      if (!main) {
+        return;
+      }
+      let box = main.querySelector(':scope > .replies');
+      if (!box || message.mode !== 'prepend') {
+        if (box) {
+          box.remove();
+        }
+        box = document.createElement('div');
+        box.className = 'replies';
+        main.append(box);
+      }
+      fillReplies(box, message);
+      return;
+    }
+    ensureThreadToggle(article, message.id);
     const follow = followOf(article, '');
     follow.classList.add('is-open', 'has-replies');
     article.classList.add('is-open');
@@ -817,6 +1124,30 @@
       box.className = 'replies';
       follow.append(box);
     }
+    fillReplies(box, message);
+  }
+
+  function ensureThreadToggle(article, id) {
+    if (article.querySelector('.chevron')) {
+      return;
+    }
+    const pill = article.querySelector(':scope > .body > .chip-row > .pill');
+    if (!pill) {
+      return;
+    }
+    pill.addEventListener('click', (event) => {
+      if (event.target instanceof Element && event.target.closest('.pill-profile, .bf-chat')) {
+        return;
+      }
+      toggleThread(article, id);
+    });
+    const chevron = document.createElement('span');
+    chevron.className = 'chevron';
+    chevron.append(caretIcon());
+    pill.append(chevron);
+  }
+
+  function fillReplies(box, message) {
     box.hidden = false;
     let more = box.querySelector(':scope > .node.is-load');
     if (message.hasMore) {
@@ -947,20 +1278,42 @@
     hasMore = message.hasMore === true;
     loading = false;
     const incoming = takeChips(message.chips);
-    if (message.mode === 'prepend') {
+    if (message.mode === 'prepend' || message.mode === 'append' || message.mode === 'arrive') {
       keepScroll(() => {
         clearSkeletons();
+        const seen = new Set(
+          Array.from(chips.querySelectorAll(CHANNEL_ITEM)).map((node) => node.dataset.id),
+        );
         const fragment = document.createDocumentFragment();
-        incoming.forEach((chip) => fragment.appendChild(channelItem(chip)));
-        const anchor = chips.querySelector(CHANNEL_ITEM);
-        if (anchor) {
-          chips.insertBefore(fragment, anchor);
+        incoming.forEach((chip) => {
+          if (!seen.has(chip.id)) {
+            fragment.appendChild(channelItem(chip));
+          }
+        });
+        const atStart = message.mode === 'prepend' || (message.mode === 'arrive' && sortOldest);
+        if (atStart) {
+          const anchor = chips.querySelector(CHANNEL_ITEM);
+          if (anchor) {
+            chips.insertBefore(fragment, anchor);
+          } else {
+            chips.append(fragment);
+          }
         } else {
           chips.append(fragment);
         }
         ensureChannelLoad();
         applyToneFilter();
       });
+      if (message.mode === 'arrive') {
+        incoming.forEach((chip) => {
+          const node = channelNode(chip.id);
+          if (node) {
+            node.scrollIntoView({ block: 'nearest' });
+          }
+        });
+      } else if (message.mode === 'append' && anchored) {
+        scrollToBottom();
+      }
     } else {
       anchored = false;
       opening.clear();
@@ -983,16 +1336,26 @@
     updateBar();
     openAnswered();
     syncCollapse();
+    pruneTargets();
+    if (pendingFlash) {
+      const id = pendingFlash;
+      pendingFlash = '';
+      flashChip(id);
+    }
   }
 
   function showThread(message) {
     loadedThreads.add(message.id);
     opening.delete(message.id);
     olderReplies.delete(message.id);
-    const article = chips.querySelector('.report[data-id="' + cssEscape(message.id) + '"]');
-    if (!article || userClosed.has(message.id) || article.classList.contains('is-locked')) {
+    const article = channelNode(message.id);
+    if (!article || article.classList.contains('is-locked')) {
       return;
     }
+    if (!message.force && userClosed.has(message.id)) {
+      return;
+    }
+    userClosed.delete(message.id);
     if (message.mode === 'prepend') {
       keepScroll(() => paintThread(article, message));
     } else {
@@ -1422,6 +1785,28 @@
     vscode.postMessage({ type: 'openSettings' });
   });
 
+  talkForm?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    sendTalk();
+  });
+  talkInput?.addEventListener('input', () => syncTalk());
+  talkInput?.addEventListener('scroll', () => {
+    if (talkBar && talkThumb) {
+      updateOverlay(talkInput, talkBar, talkThumb);
+    }
+  });
+  talkInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      sendTalk();
+    }
+  });
+  talkSend?.addEventListener('click', (event) => {
+    event.preventDefault();
+    sendTalk();
+  });
+  syncTalk();
+
   profileList.addEventListener('scroll', () => updateOverlay(profileList, profileBar, profileThumb));
   projectList.addEventListener('scroll', () => updateOverlay(projectList, projectBar, projectThumb));
 
@@ -1490,10 +1875,22 @@
       showThread(message);
       return;
     }
+    if (message.type === 'sendResult') {
+      talkBusy = false;
+      if (message.accepted === true) {
+        clearTalk();
+      } else {
+        syncTalk();
+      }
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
+      return;
+    }
     if (message.type === 'threadIdle' && typeof message.id === 'string') {
       opening.delete(message.id);
       olderReplies.delete(message.id);
-      const article = chips.querySelector('.report[data-id="' + cssEscape(message.id) + '"]');
+      const article = channelNode(message.id);
       const more = article ? article.querySelector('.replies > .node.is-load') : null;
       if (more) {
         more.hidden = false;

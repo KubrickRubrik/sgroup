@@ -12,14 +12,33 @@ import {
   type FontField,
   type ProfilePrefs,
 } from './config';
-import { listMessages, listThreadReplies, PAGE, type Chip, type Reply } from './discord';
+import {
+  channelGuildId,
+  listMessages,
+  listThreadReplies,
+  messageThreadId,
+  messageUrl,
+  PAGE,
+  postMessage,
+  startThread,
+  type Chip,
+  type Reply,
+} from './discord';
 import { BetaSettings } from './settingsPanel';
-import { listActiveAdmins, loadSession, type AdminListItem, type SessionResult } from './supabase';
+import {
+  insertBetaFix,
+  listActiveAdmins,
+  loadSession,
+  type AdminListItem,
+  type SessionResult,
+} from './supabase';
 
 const WRONG_KEY = 'Неверный public KEY supabase';
 const PROFILE_ERROR = 'Не удалось обновить профиль';
 const NO_PROJECTS = 'Нет доступных проектов';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
+const SEND_ERROR = 'Не всё записалось';
+const SEND_REFUSED = 'Не удалось отправить';
 
 interface FontView {
   fontPage: number;
@@ -45,9 +64,10 @@ interface ShellMessage {
 type ViewMessage =
   | { type: 'auth'; error?: string; busy?: boolean }
   | { type: 'status'; text: string; spin?: boolean }
-  | { type: 'chips'; chips: Chip[]; mode: 'replace' | 'prepend'; hasMore: boolean }
-  | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean }
+  | { type: 'chips'; chips: Chip[]; mode: 'replace' | 'prepend' | 'append' | 'arrive'; hasMore: boolean }
+  | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean; force?: boolean }
   | { type: 'threadIdle'; id: string }
+  | { type: 'sendResult'; accepted: boolean; notice?: string }
   | { type: 'banner'; text: string }
   | { type: 'idle' }
   | ShellMessage
@@ -90,6 +110,8 @@ class BetaSession implements vscode.Disposable {
   private readonly opening = new Set<string>();
   private readonly loadingReplies = new Set<string>();
   private channelId = '';
+  private fixChannelId = '';
+  private guildId = '';
   private token = '';
   private key = '';
   private session?: ReadySession;
@@ -229,6 +251,10 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'loadOlderReplies' && typeof row.id === 'string') {
       await this.loadOlderReplies(row.id);
+      return;
+    }
+    if (row.type === 'send') {
+      await this.send(typeof row.text === 'string' ? row.text : '', stringList(row.targetIds), row.betaFix === true);
     }
   }
 
@@ -451,6 +477,8 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     this.channelId = project.id_channel;
+    this.fixChannelId = project.id_channel_fix;
+    this.guildId = '';
     this.token = project.token;
     this.threads.clear();
     this.opening.clear();
@@ -718,8 +746,209 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
+  private async send(raw: string, targetIds: string[], betaFix: boolean): Promise<void> {
+    const text = raw.trim();
+    if (!text || !this.session) {
+      this.post({ type: 'sendResult', accepted: false });
+      return;
+    }
+    if (!this.token || !this.channelId) {
+      this.post({ type: 'sendResult', accepted: false, notice: SEND_REFUSED });
+      return;
+    }
+    const requested = uniqueIds(targetIds);
+    const ids = requested.filter((id) => this.chips.some((chip) => chip.id === id));
+    if (requested.length > 0 && ids.length === 0) {
+      this.post({ type: 'sendResult', accepted: true, notice: SEND_ERROR });
+      return;
+    }
+    const nick = this.session.admin.nickname.trim() || '—';
+    const discordBody = `${nick}\n${text}`;
+    let failed = false;
+    if (ids.length === 0) {
+      failed = !(await this.postToChannel(discordBody));
+    } else if (!betaFix) {
+      failed = !(await this.postPlainThreads(ids, discordBody));
+    } else {
+      failed = !(await this.postBetaFix(text, ids, nick, discordBody));
+    }
+    if (this.disposed) {
+      return;
+    }
+    this.post({ type: 'sendResult', accepted: true, notice: failed ? SEND_ERROR : undefined });
+  }
+
+  private async postToChannel(content: string): Promise<boolean> {
+    const posted = await postMessage(this.token, this.channelId, content);
+    if (!posted.ok || !posted.message.chip) {
+      return false;
+    }
+    this.rememberGuild(posted.message.guildId);
+    this.placeChip(posted.message.chip);
+    this.post({ type: 'chips', chips: [posted.message.chip], mode: 'arrive', hasMore: this.hasMore });
+    return true;
+  }
+
+  private async postPlainThreads(ids: string[], content: string): Promise<boolean> {
+    const posted: string[] = [];
+    let ok = true;
+    for (const id of ids) {
+      if (await this.postIntoThread(id, content)) {
+        posted.push(id);
+      } else {
+        ok = false;
+      }
+    }
+    for (const id of posted) {
+      if (!(await this.refreshThread(id))) {
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
+  private async postBetaFix(text: string, ids: string[], nick: string, discordBody: string): Promise<boolean> {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    let ok = true;
+    if (!session || !project) {
+      ok = false;
+    } else {
+      const inserted = await insertBetaFix(this.key, {
+        text,
+        id_profile: session.admin.id_profile,
+        id_project: project.id_project,
+        reply_to_id_message: ids,
+      });
+      if (!inserted.ok) {
+        ok = false;
+      }
+    }
+    const fixChannel = project?.id_channel_fix || this.fixChannelId;
+    let link = '';
+    if (!fixChannel) {
+      ok = false;
+    } else {
+      const posted = await postMessage(this.token, fixChannel, discordBody);
+      if (!posted.ok) {
+        ok = false;
+      } else {
+        this.rememberGuild(posted.message.guildId);
+        const guild = posted.message.guildId || this.guildId || (await this.lookupGuild(fixChannel));
+        link = messageUrl(guild, posted.message.channelId, posted.message.id);
+        if (!link) {
+          ok = false;
+        }
+      }
+    }
+    if (!link) {
+      return ok;
+    }
+    const body = `beta_fix\nсообщен [релизный фикс](${link})\nОтветил: ${nick}`;
+    const posted: string[] = [];
+    for (const id of ids) {
+      if (await this.postIntoThread(id, body)) {
+        posted.push(id);
+      } else {
+        ok = false;
+      }
+    }
+    for (const id of posted) {
+      if (!(await this.refreshThread(id))) {
+        ok = false;
+      }
+    }
+    return ok;
+  }
+
+  private async postIntoThread(id: string, content: string): Promise<boolean> {
+    const chip = this.chips.find((item) => item.id === id);
+    if (!chip || !this.token || !this.channelId) {
+      return false;
+    }
+    let threadId = chip.threadId;
+    if (!threadId) {
+      const started = await startThread(this.token, this.channelId, chip.id, threadTitle(chip.tone));
+      threadId = started.ok ? started.threadId : await messageThreadId(this.token, this.channelId, chip.id);
+      if (!threadId) {
+        return false;
+      }
+      chip.threadId = threadId;
+    }
+    const posted = await postMessage(this.token, threadId, content);
+    if (!posted.ok) {
+      return false;
+    }
+    if (chip.replyCount < 1) {
+      chip.replyCount = 1;
+    }
+    return true;
+  }
+
+  private async refreshThread(id: string): Promise<boolean> {
+    const chip = this.chips.find((item) => item.id === id);
+    if (!chip?.threadId || !this.token) {
+      return false;
+    }
+    this.threads.delete(id);
+    const page = await listThreadReplies(this.token, chip.threadId);
+    if (this.disposed || !this.chips.some((item) => item.id === id)) {
+      return false;
+    }
+    if (!page.ok) {
+      return false;
+    }
+    this.threads.set(id, { replies: page.page.replies, hasMore: page.page.hasMore });
+    this.noteShell();
+    if (this.prefs.locks.includes(id)) {
+      return true;
+    }
+    this.post({
+      type: 'thread',
+      id,
+      replies: page.page.replies,
+      hasMore: page.page.hasMore,
+      mode: 'replace',
+      force: true,
+    });
+    return true;
+  }
+
+  private async lookupGuild(channelId: string): Promise<string> {
+    if (this.guildId) {
+      return this.guildId;
+    }
+    const guild = await channelGuildId(this.token, channelId);
+    if (guild) {
+      this.guildId = guild;
+    }
+    return guild;
+  }
+
+  private rememberGuild(guildId: string): void {
+    if (guildId) {
+      this.guildId = guildId;
+    }
+  }
+
+  private placeChip(chip: Chip): void {
+    const index = this.chips.findIndex((item) => item.id === chip.id);
+    if (index >= 0) {
+      this.chips[index] = chip;
+    } else if (this.sortOldest) {
+      this.chips.unshift(chip);
+    } else {
+      this.chips.push(chip);
+    }
+    if (newerId(chip.id, this.fetchNewest) === chip.id) {
+      this.fetchNewest = chip.id;
+    }
+  }
+
   private clearChannel(): void {
     this.channelId = '';
+    this.fixChannelId = '';
+    this.guildId = '';
     this.token = '';
     this.chips = [];
     this.threads.clear();
@@ -877,6 +1106,23 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
         </div>
         <div id="bar" hidden><div id="thumb"></div></div>
       </div>
+      <form id="bf-talk" class="bf-talk" hidden>
+        <div class="bf-talk-source">
+          <div id="bf-talk-targets" class="bf-talk-targets" hidden></div>
+          <label class="bf-talk-switch">
+            <span class="bf-talk-switch-name">BetaFix</span>
+            <input id="bf-talk-fix" type="checkbox" />
+            <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+          </label>
+        </div>
+        <div class="bf-talk-row">
+          <div class="bf-talk-field">
+            <textarea id="bf-talk-input" rows="1"></textarea>
+            <div id="bf-talk-bar" class="bf-overlay" hidden><div id="bf-talk-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
+          <button id="bf-talk-send" type="button" disabled aria-label="Отправить"></button>
+        </div>
+      </form>
     </section>
     <section id="fixes" class="bf-page" hidden></section>
   </div>
@@ -903,6 +1149,50 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     return value as Record<string, unknown>;
   }
   return undefined;
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function uniqueIds(ids: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const id of ids) {
+    if (seen.has(id)) {
+      continue;
+    }
+    seen.add(id);
+    out.push(id);
+  }
+  return out;
+}
+
+function newerId(left: string, right: string): string {
+  if (!left) {
+    return right;
+  }
+  if (!right) {
+    return left;
+  }
+  try {
+    return BigInt(left) > BigInt(right) ? left : right;
+  } catch {
+    return left > right ? left : right;
+  }
+}
+
+function threadTitle(tone: Chip['tone']): string {
+  if (tone === 'idea') {
+    return 'Предложение';
+  }
+  if (tone === 'talk') {
+    return 'Сообщение';
+  }
+  return 'Ошибка';
 }
 
 function asInt(value: unknown): number | null {

@@ -102,6 +102,148 @@ export async function listThreadReplies(
   return { ok: true, page: { replies: shown.map(stripTime), hasMore } };
 }
 
+export interface PostedMessage {
+  id: string;
+  channelId: string;
+  guildId: string;
+  chip?: Chip;
+}
+
+export async function postMessage(
+  token: string,
+  channelId: string,
+  content: string,
+): Promise<{ ok: true; message: PostedMessage } | { ok: false }> {
+  const text = content.replace(/\r\n/g, '\n');
+  if (!text.trim() || !snowflake(channelId)) {
+    return { ok: false };
+  }
+  const body = await discordSend(
+    token,
+    'POST',
+    `/channels/${encodeURIComponent(channelId)}/messages`,
+    { content: text },
+  );
+  if (!body) {
+    return { ok: false };
+  }
+  const id = snowflake(body.id);
+  if (!id) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    message: {
+      id,
+      channelId: snowflake(body.channel_id) || channelId,
+      guildId: snowflake(body.guild_id),
+      chip: asChip(body),
+    },
+  };
+}
+
+export async function startThread(
+  token: string,
+  channelId: string,
+  messageId: string,
+  name: string,
+): Promise<{ ok: true; threadId: string } | { ok: false }> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return { ok: false };
+  }
+  const title = name.replace(/[\r\n]/g, ' ').trim().slice(0, 100) || 'Сообщение';
+  const body = await discordSend(
+    token,
+    'POST',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/threads`,
+    { name: title, auto_archive_duration: 1440 },
+  );
+  const threadId = body ? snowflake(body.id) : '';
+  if (!threadId) {
+    return { ok: false };
+  }
+  return { ok: true, threadId };
+}
+
+export async function messageThreadId(
+  token: string,
+  channelId: string,
+  messageId: string,
+): Promise<string> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return '';
+  }
+  const body = await discordSend(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (!body || typeof body.thread !== 'object' || body.thread === null) {
+    return '';
+  }
+  return snowflake((body.thread as { id?: unknown }).id);
+}
+
+export async function channelGuildId(token: string, channelId: string): Promise<string> {
+  if (!snowflake(channelId)) {
+    return '';
+  }
+  const body = await discordSend(token, 'GET', `/channels/${encodeURIComponent(channelId)}`);
+  return body ? snowflake(body.guild_id) : '';
+}
+
+export function messageUrl(guildId: string, channelId: string, messageId: string): string {
+  if (!snowflake(guildId) || !snowflake(channelId) || !snowflake(messageId)) {
+    return '';
+  }
+  return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
+}
+
+async function discordSend(
+  token: string,
+  method: 'GET' | 'POST',
+  path: string,
+  payload?: unknown,
+): Promise<Record<string, unknown> | undefined> {
+  if (!token || /[\r\n]/.test(token)) {
+    return undefined;
+  }
+  try {
+    const response = await fetch(`${API}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bot ${token}`,
+        ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: payload !== undefined ? JSON.stringify(payload) : undefined,
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      return undefined;
+    }
+    if (response.status === 204) {
+      return {};
+    }
+    const body: unknown = await response.json();
+    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
+      return undefined;
+    }
+    return body as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
+function snowflake(value: unknown): string {
+  if (typeof value === 'string' && /^\d{5,}$/.test(value.trim())) {
+    return value.trim();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(Math.trunc(value));
+  }
+  return '';
+}
+
 async function getMessages(
   token: string,
   channelId: string,

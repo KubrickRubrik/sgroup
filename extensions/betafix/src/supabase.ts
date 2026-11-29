@@ -19,7 +19,15 @@ export interface ProjectRow {
   id_project: number;
   title: string;
   id_channel: string;
+  id_channel_fix: string;
   token: string;
+}
+
+export interface BetaFixInsert {
+  text: string;
+  id_profile: number;
+  id_project: number;
+  reply_to_id_message: string[];
 }
 
 export interface AdminListItem {
@@ -76,7 +84,7 @@ export async function loadSession(key: string): Promise<SessionResult> {
 
   const projectsResult = await request(
     key,
-    `/beta_feedback_project?select=id,id_project,title,id_channel,token&id_project=in.(${projectIds.join(',')})`,
+    `/beta_feedback_project?select=id,id_project,title,id_channel,id_channel_fix,token&id_project=in.(${projectIds.join(',')})`,
   );
   if (!projectsResult.ok) {
     return { ok: false, reason: failureReason(projectsResult.status) };
@@ -106,6 +114,23 @@ export async function listActiveAdmins(key: string): Promise<AdminListResult> {
   return { ok: true, admins };
 }
 
+export async function insertBetaFix(
+  key: string,
+  row: BetaFixInsert,
+): Promise<{ ok: true } | { ok: false }> {
+  if (!key || /[\r\n]/.test(key) || !row.text.trim()) {
+    return { ok: false };
+  }
+  const ids = row.reply_to_id_message.filter((id) => /^\d{5,}$/.test(id));
+  const result = await write(key, '/beta_feedback_fixes', {
+    text: row.text,
+    id_profile: row.id_profile,
+    id_project: row.id_project,
+    reply_to_id_message: ids,
+  });
+  return result.ok ? { ok: true } : { ok: false };
+}
+
 function failureReason(status: number): 'rejected' | 'unavailable' {
   return status === 401 || status === 403 ? 'rejected' : 'unavailable';
 }
@@ -132,6 +157,29 @@ async function request(key: string, pathAndQuery: string): Promise<RequestResult
     } catch {
       return { ok: false, status: response.status };
     }
+  } catch {
+    return { ok: false, status: 0 };
+  }
+}
+
+async function write(key: string, path: string, payload: unknown): Promise<RequestResult> {
+  try {
+    const response = await fetch(`${BASE}${path}`, {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        Prefer: 'return=representation',
+      },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(20_000),
+    });
+    if (!response.ok) {
+      return { ok: false, status: response.status };
+    }
+    return { ok: true, body: [] };
   } catch {
     return { ok: false, status: 0 };
   }
@@ -216,6 +264,7 @@ function asProject(value: unknown): ProjectRow | undefined {
     id_project: idProject,
     title: typeof row.title === 'string' ? row.title : '',
     id_channel: idChannel,
+    id_channel_fix: asChannel(row.id_channel_fix),
     token,
   };
 }
