@@ -8,6 +8,9 @@ const FONT_STEP = 0.05;
 const SCALE_MIN = 1;
 const SCALE_MAX = 5;
 const SCALE_STEP = 0.1;
+export const POLL_MIN = 10;
+export const POLL_MAX = 60;
+export const POLL_STEP = 5;
 
 export interface ProfilePrefs {
   activeProjectId: number | null;
@@ -15,6 +18,10 @@ export interface ProfilePrefs {
   fontChip: number;
   fontQuote: number;
   fontScale: number;
+  /** How often to read the Bugs Discord channel, seconds. */
+  bagsPollSec: number;
+  /** How often to read the release-fix Discord channel, seconds. */
+  fixesPollSec: number;
   /** Open profile links in Cursor Simple Browser. Off asks, then opens the system browser. */
   openLinksInCursor: boolean;
   locks: string[];
@@ -23,7 +30,6 @@ export interface ProfilePrefs {
 }
 
 export interface BetaConfig {
-  key: string;
   admin: AdminProfile;
   links: LinkRow[];
   projects: ProjectRow[];
@@ -34,6 +40,7 @@ export interface BetaConfig {
 }
 
 export interface StoredSession {
+  /** Legacy publishable key. Empty once it has been moved into SecretStorage. */
   key: string;
   activeProjectId: number | null;
   profiles: Record<string, ProfilePrefs>;
@@ -41,6 +48,7 @@ export interface StoredSession {
 }
 
 export type FontField = 'fontPage' | 'fontChip' | 'fontQuote' | 'fontScale';
+export type PollField = 'bagsPollSec' | 'fixesPollSec';
 
 export function defaultPrefs(activeProjectId: number | null = null): ProfilePrefs {
   return {
@@ -49,6 +57,8 @@ export function defaultPrefs(activeProjectId: number | null = null): ProfilePref
     fontChip: 1,
     fontQuote: 1,
     fontScale: 1,
+    bagsPollSec: 15,
+    fixesPollSec: 30,
     openLinksInCursor: true,
     locks: [],
     discord: null,
@@ -62,6 +72,8 @@ export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
     fontChip: prefs.fontChip,
     fontQuote: prefs.fontQuote,
     fontScale: prefs.fontScale,
+    bagsPollSec: prefs.bagsPollSec,
+    fixesPollSec: prefs.fixesPollSec,
     openLinksInCursor: prefs.openLinksInCursor,
     locks: [...prefs.locks],
     discord: prefs.discord ? { ...prefs.discord } : null,
@@ -70,6 +82,20 @@ export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
 
 export function isFontField(value: string): value is FontField {
   return value === 'fontPage' || value === 'fontChip' || value === 'fontQuote' || value === 'fontScale';
+}
+
+export function isPollField(value: string): value is PollField {
+  return value === 'bagsPollSec' || value === 'fixesPollSec';
+}
+
+/** Discord channel poll interval, seconds. */
+export function snapPollSec(value: number): number {
+  if (!Number.isFinite(value)) {
+    return POLL_MIN;
+  }
+  const clamped = Math.min(POLL_MAX, Math.max(POLL_MIN, value));
+  const snapped = Math.round(clamped / POLL_STEP) * POLL_STEP;
+  return Math.min(POLL_MAX, Math.max(POLL_MIN, snapped));
 }
 
 export function applyFont(prefs: ProfilePrefs, field: FontField, value: number): ProfilePrefs {
@@ -112,13 +138,10 @@ export async function readConfig(folder: vscode.Uri): Promise<StoredSession | un
     const raw = await vscode.workspace.fs.readFile(configUri(folder));
     const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
     const row = asRecord(parsed);
-    if (!row || typeof row.key !== 'string') {
+    if (!row) {
       return undefined;
     }
-    const key = row.key.trim();
-    if (!key) {
-      return undefined;
-    }
+    const key = typeof row.key === 'string' ? row.key.trim() : '';
     return {
       key,
       activeProjectId: asInt(row.activeProjectId),
@@ -135,6 +158,23 @@ export async function writeConfig(folder: vscode.Uri, config: BetaConfig): Promi
   await vscode.workspace.fs.createDirectory(dir);
   const body = `${JSON.stringify(config, null, 2)}\n`;
   await vscode.workspace.fs.writeFile(configUri(folder), new TextEncoder().encode(body));
+}
+
+/** Removes a publishable key left in the workspace file. Other fields stay. */
+export async function dropStoredKey(folder: vscode.Uri): Promise<void> {
+  try {
+    const raw = await vscode.workspace.fs.readFile(configUri(folder));
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(raw));
+    const row = asRecord(parsed);
+    if (!row || !('key' in row)) {
+      return;
+    }
+    delete row.key;
+    const body = `${JSON.stringify(row, null, 2)}\n`;
+    await vscode.workspace.fs.writeFile(configUri(folder), new TextEncoder().encode(body));
+  } catch {
+    // The file is absent or unreadable. Nothing to strip.
+  }
 }
 
 function readProfiles(value: unknown): Record<string, ProfilePrefs> {
@@ -164,6 +204,8 @@ function normalizePrefs(value: unknown): ProfilePrefs {
     fontChip: snap(asNum(row.fontChip, base.fontChip), FONT_MIN, FONT_MAX, FONT_STEP),
     fontQuote: snap(asNum(row.fontQuote, base.fontQuote), FONT_MIN, FONT_MAX, FONT_STEP),
     fontScale: snap(asNum(row.fontScale, base.fontScale), SCALE_MIN, SCALE_MAX, SCALE_STEP),
+    bagsPollSec: snapPollSec(asNum(row.bagsPollSec, base.bagsPollSec)),
+    fixesPollSec: snapPollSec(asNum(row.fixesPollSec, base.fixesPollSec)),
     openLinksInCursor: asBool(row.openLinksInCursor, base.openLinksInCursor),
     locks: asLocks(row.locks),
     discord: readFace(row.discord),

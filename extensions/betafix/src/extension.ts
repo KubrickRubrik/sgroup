@@ -2,7 +2,7 @@ import * as vscode from 'vscode';
 import { BetaColumn } from './column';
 
 export function activate(context: vscode.ExtensionContext): void {
-  const column = new BetaColumn(context.extensionUri);
+  const column = new BetaColumn(context.extensionUri, context.secrets);
   context.subscriptions.push(
     vscode.window.registerWebviewPanelSerializer(BetaColumn.viewType, column),
     vscode.commands.registerCommand('betafix.init', () => {

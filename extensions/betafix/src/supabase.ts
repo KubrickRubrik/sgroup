@@ -50,13 +50,13 @@ type RequestResult =
   | { ok: true; body: unknown }
   | { ok: false; status: number };
 
-export async function loadSession(key: string): Promise<SessionResult> {
-  if (!key || /[\r\n]/.test(key)) {
+export async function loadSession(apiKey: string, adminHash: string): Promise<SessionResult> {
+  if (!apiKey || /[\r\n]/.test(apiKey) || !/^[a-f0-9]{64}$/.test(adminHash)) {
     return { ok: false, reason: 'rejected' };
   }
   const adminResult = await request(
-    key,
-    `/beta_feedback_admin?select=id,id_profile,nickname,role,active,key,id_discord_profile&key=eq.${encodeURIComponent(key)}&active=eq.true`,
+    apiKey,
+    `/beta_feedback_admin?select=id,id_profile,nickname,role,active,id_discord_profile&key=eq.${encodeURIComponent(adminHash)}&active=eq.true`,
   );
   if (!adminResult.ok) {
     return { ok: false, reason: failureReason(adminResult.status) };
@@ -69,7 +69,7 @@ export async function loadSession(key: string): Promise<SessionResult> {
   }
 
   const linksResult = await request(
-    key,
+    apiKey,
     `/beta_feedback_links?select=id,id_project,id_profile&id_profile=eq.${admin.id_profile}`,
   );
   if (!linksResult.ok) {
@@ -85,7 +85,7 @@ export async function loadSession(key: string): Promise<SessionResult> {
   }
 
   const projectsResult = await request(
-    key,
+    apiKey,
     `/beta_feedback_project?select=id,id_project,title,id_channel,id_channel_fix,token&id_project=in.(${projectIds.join(',')})`,
   );
   if (!projectsResult.ok) {
@@ -114,6 +114,79 @@ export async function listActiveAdmins(key: string): Promise<AdminListResult> {
     .map((row) => ({ id: row.id, id_profile: row.id_profile, nickname: row.nickname }))
     .sort((a, b) => a.nickname.localeCompare(b.nickname, 'ru') || a.id - b.id);
   return { ok: true, admins };
+}
+
+export type CreateProfileResult =
+  | { ok: true }
+  | { ok: false; reason: 'exists' | 'failed' | 'orphan' };
+
+export async function createAdminProfile(
+  apiKey: string,
+  profile: { nickname: string; adminHash: string; discordId: string },
+): Promise<CreateProfileResult> {
+  const nickname = profile.nickname.trim();
+  const discordId = profile.discordId.trim();
+  if (
+    !apiKey ||
+    /[\r\n]/.test(apiKey) ||
+    !nickname ||
+    !/^[a-f0-9]{64}$/.test(profile.adminHash) ||
+    (discordId !== '' && !/^\d{5,}$/.test(discordId))
+  ) {
+    return { ok: false, reason: 'failed' };
+  }
+
+  const existing = await request(
+    apiKey,
+    `/beta_feedback_admin?select=id,id_profile&key=eq.${encodeURIComponent(profile.adminHash)}`,
+  );
+  if (!existing.ok) {
+    return { ok: false, reason: 'failed' };
+  }
+  const taken = asArray(existing.body).some((row) => {
+    const record = asRecord(row);
+    return record !== undefined && asInt(record.id) !== undefined;
+  });
+  if (taken) {
+    return { ok: false, reason: 'exists' };
+  }
+
+  const payload: { nickname: string; key: string; id_discord_profile?: string } = {
+    nickname,
+    key: profile.adminHash,
+  };
+  if (discordId) {
+    payload.id_discord_profile = discordId;
+  }
+  const inserted = await write(apiKey, '/beta_feedback_admin', payload);
+  if (!inserted.ok) {
+    return { ok: false, reason: inserted.status === 409 ? 'exists' : 'failed' };
+  }
+  const created = asArray(inserted.body)
+    .map(asRecord)
+    .find((row): row is Record<string, unknown> => row !== undefined);
+  const id = created ? asInt(created.id) : undefined;
+  const idProfile = created ? asInt(created.id_profile) : undefined;
+  if (idProfile === undefined) {
+    if (id === undefined) {
+      return { ok: false, reason: 'failed' };
+    }
+    const removed = await removeAdmin(apiKey, id);
+    return { ok: false, reason: removed ? 'failed' : 'orphan' };
+  }
+
+  const link = await write(apiKey, '/beta_feedback_links', {
+    id_profile: idProfile,
+    id_project: 1,
+  });
+  if (link.ok) {
+    return { ok: true };
+  }
+  if (id === undefined) {
+    return { ok: false, reason: 'orphan' };
+  }
+  const removed = await removeAdmin(apiKey, id);
+  return { ok: false, reason: removed ? 'failed' : 'orphan' };
 }
 
 export async function insertBetaFix(
@@ -147,18 +220,7 @@ async function request(key: string, pathAndQuery: string): Promise<RequestResult
       },
       signal: AbortSignal.timeout(20_000),
     });
-    const text = await response.text();
-    if (!response.ok) {
-      return { ok: false, status: response.status };
-    }
-    if (!text) {
-      return { ok: true, body: [] };
-    }
-    try {
-      return { ok: true, body: JSON.parse(preserveBigInts(text)) as unknown };
-    } catch {
-      return { ok: false, status: response.status };
-    }
+    return await readBody(response);
   } catch {
     return { ok: false, status: 0 };
   }
@@ -178,12 +240,43 @@ async function write(key: string, path: string, payload: unknown): Promise<Reque
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(20_000),
     });
-    if (!response.ok) {
-      return { ok: false, status: response.status };
-    }
-    return { ok: true, body: [] };
+    return await readBody(response);
   } catch {
     return { ok: false, status: 0 };
+  }
+}
+
+async function removeAdmin(key: string, id: number): Promise<boolean> {
+  try {
+    const response = await fetch(`${BASE}/beta_feedback_admin?id=eq.${id}`, {
+      method: 'DELETE',
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        Accept: 'application/json',
+        Prefer: 'return=representation',
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const result = await readBody(response);
+    return result.ok && asArray(result.body).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+async function readBody(response: Response): Promise<RequestResult> {
+  const text = await response.text();
+  if (!response.ok) {
+    return { ok: false, status: response.status };
+  }
+  if (!text) {
+    return { ok: true, body: [] };
+  }
+  try {
+    return { ok: true, body: JSON.parse(preserveBigInts(text)) as unknown };
+  } catch {
+    return { ok: false, status: response.status };
   }
 }
 

@@ -21,7 +21,10 @@ export class BetaColumn implements vscode.WebviewPanelSerializer, vscode.Disposa
   private session?: vscode.Disposable;
   private opening?: Promise<void>;
 
-  constructor(private readonly extensionUri: vscode.Uri) {}
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly secrets: vscode.SecretStorage,
+  ) {}
 
   async open(): Promise<void> {
     if (this.opening) {
@@ -111,7 +114,7 @@ export class BetaColumn implements vscode.WebviewPanelSerializer, vscode.Disposa
     panel.iconPath = vscode.Uri.joinPath(this.extensionUri, 'media', 'icons', 'feedback-line.svg');
     this.panel = panel;
     this.session?.dispose();
-    this.session = attachBetaPanel(panel, folder, this.extensionUri);
+    this.session = attachBetaPanel(panel, folder, this.extensionUri, this.secrets);
     panel.onDidDispose(() => {
       if (this.panel !== panel) {
         return;

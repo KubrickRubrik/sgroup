@@ -3,9 +3,19 @@
   const boot = document.getElementById('boot');
   const auth = document.getElementById('auth');
   const keyInput = document.getElementById('key');
+  const passwordInput = document.getElementById('password');
+  const passwordToggle = document.getElementById('password-toggle');
+  const nicknameInput = document.getElementById('nickname');
+  const discordInput = document.getElementById('discord');
+  const tabLogin = document.getElementById('tab-login');
+  const tabCreate = document.getElementById('tab-create');
+  const loginLabel = document.getElementById('login-label');
+  const authSealButton = document.getElementById('auth-seal');
   const loginButton = document.getElementById('login');
   const loginSpin = document.getElementById('login-spin');
   const authError = document.getElementById('auth-error');
+  const SHORT_PASSWORD = 'Пароль не короче 3 символов';
+  let authMode = 'login';
   const status = document.getElementById('status');
   const statusSpin = document.getElementById('status-spin');
   const statusText = document.getElementById('status-text');
@@ -17,6 +27,10 @@
   const thumb = document.getElementById('thumb');
   const chrome = document.getElementById('chrome');
   const fixesView = document.getElementById('fixes');
+  const fixesList = document.getElementById('fixes-list');
+  const fixesChips = document.getElementById('fixes-chips');
+  const fixesBar = document.getElementById('fixes-bar');
+  const fixesThumb = document.getElementById('fixes-thumb');
   const pageBags = document.getElementById('page-bags');
   const pageFixes = document.getElementById('page-fixes');
   const filterErrors = document.getElementById('filter-errors');
@@ -40,6 +54,7 @@
   const projectThumb = document.getElementById('project-thumb');
   const collapseButton = document.getElementById('toolbar-collapse');
   const explorerButton = document.getElementById('toolbar-explorer');
+  const sealButton = document.getElementById('toolbar-seal');
   const settingsButton = document.getElementById('toolbar-settings');
   const notices = document.getElementById('bf-notices');
   const talkForm = document.getElementById('bf-talk');
@@ -311,6 +326,7 @@
       status.hidden = true;
       listView.hidden = true;
       syncTalkForm();
+      updateFixesBar();
       return;
     }
     status.hidden = bagsBody !== 'status';
@@ -325,16 +341,42 @@
     talkForm.hidden = !sessionOn || page !== 'bags' || listView.hidden;
   }
 
-  function showAuth(error, busy) {
+  function setAuthMode(mode) {
+    authMode = mode === 'create' ? 'create' : 'login';
+    const create = authMode === 'create';
+    document.querySelectorAll('.auth-create').forEach((node) => {
+      node.hidden = !create;
+    });
+    tabLogin.setAttribute('aria-selected', create ? 'false' : 'true');
+    tabCreate.setAttribute('aria-selected', create ? 'true' : 'false');
+    loginLabel.textContent = create ? 'Создать' : 'Войти';
+    authError.hidden = true;
+    authError.textContent = '';
+  }
+
+  function showAuth(error, busy, key) {
     sessionOn = false;
     hideStage();
+    if (fixesChips) {
+      fixesChips.replaceChildren();
+    }
     paintChrome();
     auth.hidden = false;
     loginButton.disabled = busy;
     keyInput.disabled = busy;
+    passwordInput.disabled = busy;
+    passwordToggle.disabled = busy;
+    nicknameInput.disabled = busy;
+    discordInput.disabled = busy;
+    tabLogin.disabled = busy;
+    tabCreate.disabled = busy;
     loginSpin.hidden = !busy;
     authError.hidden = !error;
     authError.textContent = error || '';
+    if (typeof key === 'string' && key && !keyInput.value) {
+      keyInput.value = key;
+      passwordInput.focus();
+    }
   }
 
   function showStatus(text, spin) {
@@ -1683,10 +1725,10 @@
     box.className = 'bf-key';
     const input = document.createElement('input');
     input.className = 'bf-key-input';
-    input.type = 'text';
+    input.type = 'password';
     input.spellcheck = false;
     input.autocomplete = 'off';
-    input.placeholder = 'public KEY';
+    input.placeholder = 'Пароль';
     input.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         pendingProfile = null;
@@ -1696,13 +1738,17 @@
       if (event.key !== 'Enter' || input.disabled) {
         return;
       }
-      const key = input.value.trim();
-      if (!key) {
-        showKeyError('Неверный public KEY supabase');
+      const password = input.value.trim();
+      if (!password) {
+        showKeyError('Неверный пароль');
+        return;
+      }
+      if (password.length < 3) {
+        showKeyError(SHORT_PASSWORD);
         return;
       }
       input.disabled = true;
-      vscode.postMessage({ type: 'submitProfileKey', idProfile: admin.idProfile, key: key });
+      vscode.postMessage({ type: 'submitProfilePassword', idProfile: admin.idProfile, password: password });
     });
     input.addEventListener('click', (event) => event.stopPropagation());
     const error = document.createElement('p');
@@ -1791,23 +1837,102 @@
     syncCollapse();
   }
 
-  loginButton.addEventListener('click', () => {
+  function submitAuth() {
     if (loginButton.disabled) {
       return;
     }
     const key = keyInput.value.trim();
-    if (!key) {
-      showAuth('Неверный public KEY supabase', false);
+    const password = passwordInput.value.trim();
+    if (!key || !password) {
+      showAuth('Введите ключ и пароль', false);
+      return;
+    }
+    if (password.length < 3) {
+      showAuth(SHORT_PASSWORD, false);
+      return;
+    }
+    if (authMode === 'create') {
+      const nickname = nicknameInput.value.trim();
+      if (!nickname) {
+        showAuth('Введите имя профиля', false);
+        return;
+      }
+      const discord = discordInput.value.trim();
+      if (discord && !/^\d{5,}$/.test(discord)) {
+        showAuth('Discord id — не короче 5 цифр', false);
+        return;
+      }
+      showAuth('', true);
+      vscode.postMessage({
+        type: 'create',
+        nickname: nicknameInput.value,
+        key: keyInput.value,
+        password: passwordInput.value,
+        discord: discordInput.value,
+      });
       return;
     }
     showAuth('', true);
-    vscode.postMessage({ type: 'login', key: key });
+    vscode.postMessage({ type: 'login', key: keyInput.value, password: passwordInput.value });
+  }
+
+  tabLogin.addEventListener('click', () => {
+    if (tabLogin.disabled || authMode === 'login') {
+      return;
+    }
+    setAuthMode('login');
   });
+
+  tabCreate.addEventListener('click', () => {
+    if (tabCreate.disabled || authMode === 'create') {
+      return;
+    }
+    setAuthMode('create');
+  });
+
+  loginButton.addEventListener('click', submitAuth);
 
   keyInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
-      loginButton.click();
+      if (!passwordInput.value.trim()) {
+        passwordInput.focus();
+        return;
+      }
+      submitAuth();
     }
+  });
+
+  passwordInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      submitAuth();
+    }
+  });
+
+  nicknameInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      submitAuth();
+    }
+  });
+
+  discordInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      submitAuth();
+    }
+  });
+
+  passwordToggle.addEventListener('click', () => {
+    const visible = passwordInput.type === 'password';
+    passwordInput.type = visible ? 'text' : 'password';
+    passwordToggle.classList.toggle('is-shown', visible);
+    passwordToggle.setAttribute('aria-pressed', visible ? 'true' : 'false');
+    const label = visible ? 'Скрыть пароль' : 'Показать пароль';
+    passwordToggle.title = label;
+    passwordToggle.setAttribute('aria-label', label);
+    passwordInput.focus();
+  });
+
+  authSealButton.addEventListener('click', () => {
+    vscode.postMessage({ type: 'openSeal' });
   });
 
   profileButton.addEventListener('click', (event) => {
@@ -1867,6 +1992,9 @@
     paintChrome();
     if (page === 'bags') {
       updateBar();
+    }
+    if (page === 'fixes') {
+      updateFixesBar();
     }
   }
 
@@ -1974,6 +2102,10 @@
     vscode.postMessage({ type: 'toggleExplorer' });
   });
 
+  sealButton.addEventListener('click', () => {
+    vscode.postMessage({ type: 'openSeal' });
+  });
+
   settingsButton.addEventListener('click', () => {
     vscode.postMessage({ type: 'openSettings' });
   });
@@ -2016,7 +2148,67 @@
     }
   });
 
+  function updateFixesBar() {
+    if (!fixesList || !fixesBar || !fixesThumb) {
+      return;
+    }
+    const overflow = fixesList.scrollHeight - fixesList.clientHeight;
+    if (overflow <= 1) {
+      fixesBar.hidden = true;
+      return;
+    }
+    fixesBar.hidden = false;
+    const paint = () => {
+      const track = fixesBar.clientHeight;
+      if (track === 0) {
+        return;
+      }
+      const thumbHeight = Math.max(16, (fixesList.clientHeight / fixesList.scrollHeight) * track);
+      const maxTop = Math.max(0, track - thumbHeight);
+      const top = (fixesList.scrollTop / overflow) * maxTop;
+      fixesThumb.style.height = thumbHeight + 'px';
+      fixesThumb.style.transform = 'translateY(' + top + 'px)';
+    };
+    if (fixesBar.clientHeight === 0) {
+      requestAnimationFrame(paint);
+      return;
+    }
+    paint();
+  }
+
+  function showFixChips(message) {
+    if (!fixesChips || !fixesList) {
+      return;
+    }
+    const incoming = takeChips(message.chips);
+    const stick = fixesList.scrollHeight - fixesList.scrollTop - fixesList.clientHeight < 48;
+    if (message.mode === 'append') {
+      const seen = new Set(
+        Array.from(fixesChips.querySelectorAll(CHANNEL_ITEM)).map((node) => node.dataset.id),
+      );
+      const fragment = document.createDocumentFragment();
+      incoming.forEach((chip) => {
+        if (!seen.has(chip.id)) {
+          fragment.appendChild(channelItem(chip));
+        }
+      });
+      fixesChips.append(fragment);
+    } else {
+      fixesChips.replaceChildren();
+      const fragment = document.createDocumentFragment();
+      incoming.forEach((chip) => fragment.appendChild(channelItem(chip)));
+      fixesChips.append(fragment);
+    }
+    layoutElbows(fixesChips);
+    if (message.mode !== 'append' || stick) {
+      fixesList.scrollTop = fixesList.scrollHeight;
+    }
+    updateFixesBar();
+  }
+
+  fixesList?.addEventListener('scroll', updateFixesBar);
   window.addEventListener('resize', updateBar);
+  window.addEventListener('resize', updateFixesBar);
 
   window.addEventListener('message', (event) => {
     const message = event.data;
@@ -2024,7 +2216,11 @@
       return;
     }
     if (message.type === 'auth') {
-      showAuth(typeof message.error === 'string' ? message.error : '', message.busy === true);
+      showAuth(
+        typeof message.error === 'string' ? message.error : '',
+        message.busy === true,
+        typeof message.key === 'string' ? message.key : undefined,
+      );
       return;
     }
     if (message.type === 'shell') {
@@ -2062,6 +2258,10 @@
     }
     if (message.type === 'chips') {
       showChips(message);
+      return;
+    }
+    if (message.type === 'fixChips') {
+      showFixChips(message);
       return;
     }
     if (message.type === 'thread' && typeof message.id === 'string') {

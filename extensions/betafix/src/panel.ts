@@ -4,12 +4,16 @@ import {
   clonePrefs,
   defaultPrefs,
   isFontField,
+  isPollField,
   pickProject,
   prefsFor,
+  dropStoredKey,
   readConfig,
+  snapPollSec,
   writeConfig,
   type BetaConfig,
   type FontField,
+  type PollField,
   type ProfilePrefs,
 } from './config';
 import {
@@ -29,8 +33,11 @@ import {
   type PostedMessage,
   type Reply,
 } from './discord';
+import { adminSeal } from './seal';
+import { BetaSeal } from './sealPanel';
 import { BetaSettings } from './settingsPanel';
 import {
+  createAdminProfile,
   insertBetaFix,
   listActiveAdmins,
   loadSession,
@@ -38,7 +45,18 @@ import {
   type SessionResult,
 } from './supabase';
 
-const WRONG_KEY = 'Неверный public KEY supabase';
+const PUBLISHABLE_KEY = 'betafix.supabaseKey';
+/** Hex sha256 of the publishable key and password. Reopens the session on the next launch. */
+const ADMIN_SEAL = 'betafix.adminSeal';
+const WRONG_CREDENTIALS = 'Неверный ключ или пароль';
+const WRONG_PASSWORD = 'Неверный пароль';
+const SHORT_PASSWORD = 'Пароль не короче 3 символов';
+const ENTER_CREDENTIALS = 'Введите ключ и пароль';
+const ENTER_NAME = 'Введите имя профиля';
+const DISCORD_ID = 'Discord id — не короче 5 цифр';
+const DATA_EXISTS = 'Данные уже есть';
+const CREATE_FAILED = 'Не удалось создать профиль';
+const CREATE_ORPHAN = 'Профиль остался в таблице без связи с проектом 1';
 const PROFILE_ERROR = 'Не удалось обновить профиль';
 const NO_PROJECTS = 'Нет доступных проектов';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
@@ -70,9 +88,10 @@ interface ShellMessage {
 }
 
 type ViewMessage =
-  | { type: 'auth'; error?: string; busy?: boolean }
+  | { type: 'auth'; error?: string; busy?: boolean; key?: string }
   | { type: 'status'; text: string; spin?: boolean }
   | { type: 'chips'; chips: Chip[]; mode: 'replace' | 'prepend' | 'append' | 'arrive'; hasMore: boolean }
+  | { type: 'fixChips'; chips: Chip[]; mode: 'replace' | 'append'; hasMore: boolean }
   | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean; force?: boolean }
   | { type: 'threadIdle'; id: string }
   | { type: 'sendResult'; accepted: boolean; notice?: string }
@@ -94,8 +113,9 @@ export function attachBetaPanel(
   panel: vscode.WebviewPanel,
   folder: vscode.Uri,
   extensionUri: vscode.Uri,
+  secrets: vscode.SecretStorage,
 ): vscode.Disposable {
-  const session = new BetaSession(panel, folder, extensionUri);
+  const session = new BetaSession(panel, folder, extensionUri, secrets);
   session.start();
   return session;
 }
@@ -114,6 +134,15 @@ class BetaSession implements vscode.Disposable {
   private showMessages = true;
   private fetchOldest = '';
   private fetchNewest = '';
+  private fixChips: Chip[] = [];
+  private fixHasMore = false;
+  private fixNewest = '';
+  private fixView?: Extract<ViewMessage, { type: 'fixChips' }>;
+  private pollGeneration = 0;
+  private pollingBags = false;
+  private pollingFixes = false;
+  private pollTimerBags?: ReturnType<typeof setInterval>;
+  private pollTimerFixes?: ReturnType<typeof setInterval>;
   private chips: Chip[] = [];
   private readonly threads = new Map<string, ThreadState>();
   private readonly opening = new Set<string>();
@@ -123,6 +152,8 @@ class BetaSession implements vscode.Disposable {
   private guildId = '';
   private token = '';
   private key = '';
+  /** Publishable key already known on this machine. A different login key must not reuse its project. */
+  private rememberedKey = '';
   private session?: ReadySession;
   private profiles: Record<string, ProfilePrefs> = {};
   private hooks: Record<string, DiscordHook> = {};
@@ -130,6 +161,7 @@ class BetaSession implements vscode.Disposable {
   private deliveryNotice = '';
   private admins: AdminListItem[] = [];
   private settings?: BetaSettings;
+  private seal?: BetaSeal;
   private chain: Promise<void> = Promise.resolve();
 
   private readonly listener: vscode.Disposable;
@@ -137,7 +169,8 @@ class BetaSession implements vscode.Disposable {
   constructor(
     private readonly panel: vscode.WebviewPanel,
     private readonly folder: vscode.Uri,
-    extensionUri: vscode.Uri,
+    private readonly extensionUri: vscode.Uri,
+    private readonly secrets: vscode.SecretStorage,
   ) {
     const media = vscode.Uri.joinPath(extensionUri, 'media');
     panel.webview.options = {
@@ -156,7 +189,9 @@ class BetaSession implements vscode.Disposable {
 
   dispose(): void {
     this.disposed = true;
+    this.clearPollTimers();
     this.settings?.dispose();
+    this.seal?.dispose();
     this.listener.dispose();
   }
 
@@ -165,30 +200,44 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
-    if (!stored) {
-      this.post({ type: 'auth' });
-      return;
+    if (stored) {
+      this.profiles = stored.profiles;
+      this.hooks = stored.hooks;
+      if (stored.key) {
+        try {
+          await this.secrets.store(PUBLISHABLE_KEY, stored.key);
+          await dropStoredKey(this.folder);
+        } catch {
+          // The file keeps the key until SecretStorage accepts it.
+        }
+      }
     }
-    this.profiles = stored.profiles;
-    this.hooks = stored.hooks;
-    this.post({ type: 'status', text: '', spin: true });
-    const session = await loadSession(stored.key);
     if (this.disposed) {
       return;
     }
-    if (!session.ok) {
-      if (session.reason === 'rejected') {
-        this.post({ type: 'auth', error: WRONG_KEY });
-        return;
-      }
-      this.post({ type: 'status', text: PROFILE_ERROR });
+    let saved = '';
+    try {
+      saved = ((await this.secrets.get(PUBLISHABLE_KEY)) ?? '').trim();
+    } catch {
+      saved = stored?.key ?? '';
+    }
+    if (!saved && stored?.key) {
+      saved = stored.key;
+    }
+    if (this.disposed) {
       return;
     }
-    this.key = stored.key;
-    this.session = session;
-    this.prefs = prefsFor(this.profiles, session.admin.id_profile, stored.activeProjectId);
-    await this.refreshAdmins();
-    await this.reloadChannel();
+    this.key = saved;
+    this.rememberedKey = saved;
+    const seal = await this.readSeal();
+    if (this.disposed) {
+      return;
+    }
+    if (saved && /^[a-f0-9]{64}$/.test(seal)) {
+      await this.resume(saved, seal);
+      return;
+    }
+    this.post({ type: 'auth', key: saved });
   }
 
   private async onMessage(message: unknown): Promise<void> {
@@ -206,15 +255,37 @@ class BetaSession implements vscode.Disposable {
         if (this.latest) {
           void this.panel.webview.postMessage(this.latest);
         }
+        if (this.fixView) {
+          void this.panel.webview.postMessage(this.fixView);
+        }
+      }
+      if (!this.session) {
+        void this.panel.webview.postMessage({ type: 'auth', key: this.key });
       }
       return;
     }
-    if (row.type === 'login' && typeof row.key === 'string') {
-      await this.login(row.key.trim());
+    if (row.type === 'login' && typeof row.key === 'string' && typeof row.password === 'string') {
+      await this.login(row.key, row.password);
       return;
     }
-    if (row.type === 'submitProfileKey') {
-      await this.submitProfileKey(asInt(row.idProfile), typeof row.key === 'string' ? row.key.trim() : '');
+    if (row.type === 'create') {
+      await this.createAccount(
+        typeof row.nickname === 'string' ? row.nickname : '',
+        typeof row.key === 'string' ? row.key : '',
+        typeof row.password === 'string' ? row.password : '',
+        typeof row.discord === 'string' ? row.discord : '',
+      );
+      return;
+    }
+    if (row.type === 'submitProfilePassword') {
+      await this.submitProfilePassword(
+        asInt(row.idProfile),
+        typeof row.password === 'string' ? row.password : '',
+      );
+      return;
+    }
+    if (row.type === 'openSeal') {
+      this.openSeal();
       return;
     }
     if (row.type === 'selectProject') {
@@ -231,6 +302,10 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'setFont' && typeof row.field === 'string' && isFontField(row.field) && typeof row.value === 'number') {
       await this.setFont(row.field, row.value);
+      return;
+    }
+    if (row.type === 'setPoll' && typeof row.field === 'string' && isPollField(row.field) && typeof row.value === 'number') {
+      await this.setPoll(row.field, row.value);
       return;
     }
     if (row.type === 'openSettings') {
@@ -270,71 +345,148 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
-  private async login(key: string): Promise<void> {
+  private async login(key: string, password: string): Promise<void> {
     if (this.busy) {
       return;
     }
-    if (!key) {
-      this.post({ type: 'auth', error: WRONG_KEY });
+    const publishable = key.trim();
+    const pass = password.trim();
+    const credentials = credentialError(publishable, pass);
+    if (credentials) {
+      this.post({ type: 'auth', error: credentials });
       return;
     }
     this.busy = true;
     this.post({ type: 'auth', busy: true });
     try {
-      const session = await loadSession(key);
+      const seal = adminSeal(publishable, pass);
+      const session = await loadSession(publishable, seal);
       if (this.disposed) {
         return;
       }
       if (!session.ok) {
         this.post({
           type: 'auth',
-          error: session.reason === 'rejected' ? WRONG_KEY : PROFILE_ERROR,
+          error: session.reason === 'rejected' ? WRONG_CREDENTIALS : PROFILE_ERROR,
           busy: false,
         });
         return;
       }
-      const stored = await readConfig(this.folder);
-      if (this.disposed) {
+      try {
+        await this.secrets.store(PUBLISHABLE_KEY, publishable);
+        await this.secrets.store(ADMIN_SEAL, seal);
+      } catch {
+        if (!this.disposed) {
+          this.post({ type: 'auth', error: PROFILE_ERROR, busy: false });
+        }
         return;
       }
-      if (stored) {
-        this.profiles = stored.profiles;
-        this.hooks = stored.hooks;
-      }
-      const legacy = stored?.key === key ? stored.activeProjectId : null;
-      this.key = key;
-      this.session = session;
-      this.prefs = prefsFor(this.profiles, session.admin.id_profile, legacy);
-      await this.refreshAdmins();
-      await this.reloadChannel();
+      await this.enter(publishable, session);
     } finally {
       this.busy = false;
     }
   }
 
-  private async submitProfileKey(idProfile: number | null, key: string): Promise<void> {
+  private async resume(publishable: string, seal: string): Promise<void> {
     if (this.busy) {
       return;
     }
-    if (idProfile === null || !key) {
-      this.post({ type: 'profileKey', error: WRONG_KEY });
-      return;
-    }
     this.busy = true;
+    this.post({ type: 'auth', key: publishable, busy: true });
     try {
-      const session = await loadSession(key);
+      const session = await loadSession(publishable, seal);
       if (this.disposed) {
         return;
       }
       if (!session.ok) {
-        this.post({ type: 'profileKey', error: session.reason === 'rejected' ? WRONG_KEY : PROFILE_ERROR });
+        if (session.reason === 'rejected') {
+          await this.forgetSeal();
+        }
+        if (!this.disposed) {
+          this.post({
+            type: 'auth',
+            key: publishable,
+            error: session.reason === 'rejected' ? '' : PROFILE_ERROR,
+            busy: false,
+          });
+        }
+        return;
+      }
+      await this.enter(publishable, session);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async enter(publishable: string, session: ReadySession): Promise<void> {
+    const stored = await readConfig(this.folder);
+    if (this.disposed) {
+      return;
+    }
+    if (stored) {
+      this.profiles = stored.profiles;
+      this.hooks = stored.hooks;
+    }
+    const legacy = this.rememberedKey === publishable ? (stored?.activeProjectId ?? null) : null;
+    this.key = publishable;
+    this.rememberedKey = publishable;
+    this.session = session;
+    this.prefs = prefsFor(this.profiles, session.admin.id_profile, legacy);
+    await this.refreshAdmins();
+    await this.reloadChannel();
+  }
+
+  private async readSeal(): Promise<string> {
+    try {
+      return ((await this.secrets.get(ADMIN_SEAL)) ?? '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  private async forgetSeal(): Promise<void> {
+    try {
+      await this.secrets.delete(ADMIN_SEAL);
+    } catch {
+      // The next launch tries this seal once more.
+    }
+  }
+
+  private async submitProfilePassword(idProfile: number | null, password: string): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const pass = password.trim();
+    if (idProfile === null || !this.key || !pass) {
+      this.post({ type: 'profileKey', error: WRONG_PASSWORD });
+      return;
+    }
+    if (pass.length < 3) {
+      this.post({ type: 'profileKey', error: SHORT_PASSWORD });
+      return;
+    }
+    this.busy = true;
+    try {
+      const session = await loadSession(this.key, adminSeal(this.key, pass));
+      if (this.disposed) {
+        return;
+      }
+      if (!session.ok) {
+        this.post({ type: 'profileKey', error: session.reason === 'rejected' ? WRONG_PASSWORD : PROFILE_ERROR });
         return;
       }
       if (session.admin.id_profile !== idProfile) {
-        this.post({ type: 'profileKey', error: WRONG_KEY });
+        this.post({ type: 'profileKey', error: WRONG_PASSWORD });
         return;
       }
-      this.key = key;
+      try {
+        await this.secrets.store(ADMIN_SEAL, adminSeal(this.key, pass));
+      } catch {
+        if (!this.disposed) {
+          this.post({ type: 'profileKey', error: PROFILE_ERROR });
+        }
+        return;
+      }
       this.session = session;
       this.prefs = prefsFor(this.profiles, idProfile, null);
       await this.refreshAdmins();
@@ -342,6 +494,68 @@ class BetaSession implements vscode.Disposable {
     } finally {
       this.busy = false;
     }
+  }
+
+  private async createAccount(
+    nickname: string,
+    key: string,
+    password: string,
+    discord: string,
+  ): Promise<void> {
+    if (this.busy) {
+      return;
+    }
+    const name = nickname.trim();
+    const publishable = key.trim();
+    const pass = password.trim();
+    const discordId = discord.trim();
+    const credentials = credentialError(publishable, pass);
+    if (credentials) {
+      this.post({ type: 'auth', error: credentials });
+      return;
+    }
+    if (!name) {
+      this.post({ type: 'auth', error: ENTER_NAME });
+      return;
+    }
+    if (discordId && !/^\d{5,}$/.test(discordId)) {
+      this.post({ type: 'auth', error: DISCORD_ID });
+      return;
+    }
+    this.busy = true;
+    this.post({ type: 'auth', busy: true });
+    let ready = false;
+    try {
+      const result = await createAdminProfile(publishable, {
+        nickname: name,
+        adminHash: adminSeal(publishable, pass),
+        discordId,
+      });
+      if (this.disposed) {
+        return;
+      }
+      if (!result.ok) {
+        this.post({ type: 'auth', error: createFailure(result.reason), busy: false });
+        return;
+      }
+      ready = true;
+    } catch {
+      if (!this.disposed) {
+        this.post({ type: 'auth', error: CREATE_FAILED, busy: false });
+      }
+    } finally {
+      this.busy = false;
+    }
+    if (ready && !this.disposed) {
+      await this.login(publishable, pass);
+    }
+  }
+
+  private openSeal(): void {
+    if (!this.seal) {
+      this.seal = new BetaSeal(this.extensionUri);
+    }
+    this.seal.open(this.key);
   }
 
   private async selectProject(id: number | null): Promise<void> {
@@ -396,6 +610,23 @@ class BetaSession implements vscode.Disposable {
     this.settings?.push(this.prefs);
   }
 
+  private async setPoll(field: PollField, value: number): Promise<void> {
+    if (!this.session) {
+      return;
+    }
+    const next = snapPollSec(value);
+    if (this.prefs[field] === next) {
+      this.settings?.push(this.prefs);
+      return;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), [field]: next };
+    if (!(await this.persist())) {
+      return;
+    }
+    this.settings?.push(this.prefs);
+    this.armPollTimers();
+  }
+
   private async setOpenLinksInCursor(value: boolean): Promise<void> {
     if (!this.session || this.prefs.openLinksInCursor === value) {
       return;
@@ -448,6 +679,9 @@ class BetaSession implements vscode.Disposable {
         (field, value) => {
           this.chain = this.chain.then(() => this.setFont(field, value)).catch(() => undefined);
         },
+        (field, value) => {
+          this.chain = this.chain.then(() => this.setPoll(field, value)).catch(() => undefined);
+        },
         (value) => {
           this.chain = this.chain.then(() => this.setOpenLinksInCursor(value)).catch(() => undefined);
         },
@@ -482,6 +716,9 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
+    this.pollGeneration += 1;
+    const generation = this.pollGeneration;
+    this.clearPollTimers();
     this.settings?.push(this.prefs);
     if (!project) {
       this.clearChannel();
@@ -493,6 +730,8 @@ class BetaSession implements vscode.Disposable {
     this.fixChannelId = project.id_channel_fix;
     this.guildId = '';
     this.token = project.token;
+    this.resetFixes();
+    this.postFix([], 'replace', false);
     await this.ensureFace();
     this.threads.clear();
     this.opening.clear();
@@ -504,7 +743,7 @@ class BetaSession implements vscode.Disposable {
     this.postShell();
     this.post({ type: 'status', text: '', spin: true });
     const page = await this.pullVisible(this.sortOldest ? { after: '0' } : undefined);
-    if (this.disposed) {
+    if (this.disposed || generation !== this.pollGeneration) {
       return;
     }
     if (!page.ok) {
@@ -518,6 +757,184 @@ class BetaSession implements vscode.Disposable {
     this.chips = page.chips;
     this.hasMore = page.hasMore;
     this.post({ type: 'chips', chips: this.chips, mode: 'replace', hasMore: page.hasMore });
+    await this.loadFixes(generation);
+    if (this.disposed || generation !== this.pollGeneration) {
+      return;
+    }
+    this.armPollTimers();
+  }
+
+  private async loadFixes(generation: number): Promise<void> {
+    if (!this.token || !this.fixChannelId) {
+      this.resetFixes();
+      this.postFix([], 'replace', false);
+      return;
+    }
+    const page = await this.pullChannel(this.fixChannelId);
+    if (this.disposed || generation !== this.pollGeneration) {
+      return;
+    }
+    if (!page.ok) {
+      this.resetFixes();
+      this.postFix([], 'replace', false);
+      return;
+    }
+    this.fixChips = page.chips;
+    this.fixNewest = page.newest;
+    this.postFix(page.chips, 'replace', page.hasMore);
+  }
+
+  private async pullChannel(
+    channelId: string,
+    cursor?: { before?: string; after?: string },
+  ): Promise<{ ok: true; chips: Chip[]; hasMore: boolean; newest: string } | { ok: false }> {
+    const page = await listMessages(this.token, channelId, cursor);
+    if (!page.ok) {
+      return { ok: false };
+    }
+    return {
+      ok: true,
+      chips: page.page.chips.map((chip) => this.paintChip(chip)),
+      hasMore: page.page.hasMore,
+      newest: page.page.newestId,
+    };
+  }
+
+  private async pollBags(): Promise<void> {
+    if (this.pollingBags || this.loadingOlder || this.busy || !this.token || !this.channelId || !this.fetchNewest) {
+      return;
+    }
+    const generation = this.pollGeneration;
+    this.pollingBags = true;
+    try {
+      const known = new Set(this.chips.map((chip) => chip.id));
+      const fresh: Chip[] = [];
+      let cursor = this.fetchNewest;
+      for (let i = 0; i < 8; i++) {
+        const page = await listMessages(this.token, this.channelId, { after: cursor });
+        if (this.disposed || generation !== this.pollGeneration) {
+          return;
+        }
+        if (!page.ok) {
+          return;
+        }
+        if (page.page.newestId && newerId(page.page.newestId, this.fetchNewest) === page.page.newestId) {
+          this.fetchNewest = page.page.newestId;
+        }
+        for (const chip of page.page.chips) {
+          const painted = this.paintChip(chip);
+          if (known.has(painted.id) || !this.keepChip(painted)) {
+            continue;
+          }
+          known.add(painted.id);
+          fresh.push(painted);
+        }
+        if (!page.page.hasMore || !page.page.newestId || page.page.newestId === cursor) {
+          break;
+        }
+        cursor = page.page.newestId;
+      }
+      if (fresh.length === 0 || generation !== this.pollGeneration) {
+        return;
+      }
+      for (const chip of fresh) {
+        this.placeChip(chip);
+      }
+      this.post({
+        type: 'chips',
+        chips: this.sortOldest ? [...fresh].reverse() : fresh,
+        mode: this.sortOldest ? 'arrive' : 'append',
+        hasMore: this.hasMore,
+      });
+    } finally {
+      this.pollingBags = false;
+    }
+  }
+
+  private async pollFixes(): Promise<void> {
+    if (this.pollingFixes || !this.token || !this.fixChannelId || !this.fixNewest) {
+      return;
+    }
+    const generation = this.pollGeneration;
+    this.pollingFixes = true;
+    try {
+      const known = new Set(this.fixChips.map((chip) => chip.id));
+      const fresh: Chip[] = [];
+      let cursor = this.fixNewest;
+      for (let i = 0; i < 8; i++) {
+        const page = await this.pullChannel(this.fixChannelId, { after: cursor });
+        if (this.disposed || generation !== this.pollGeneration) {
+          return;
+        }
+        if (!page.ok) {
+          return;
+        }
+        if (page.newest && newerId(page.newest, this.fixNewest) === page.newest) {
+          this.fixNewest = page.newest;
+        }
+        for (const chip of page.chips) {
+          if (known.has(chip.id)) {
+            continue;
+          }
+          known.add(chip.id);
+          fresh.push(chip);
+        }
+        if (!page.hasMore || !page.newest || page.newest === cursor) {
+          break;
+        }
+        cursor = page.newest;
+      }
+      if (fresh.length === 0 || generation !== this.pollGeneration) {
+        return;
+      }
+      this.fixChips.push(...fresh);
+      this.postFix(fresh, 'append', this.fixHasMore);
+    } finally {
+      this.pollingFixes = false;
+    }
+  }
+
+  private armPollTimers(): void {
+    this.clearPollTimers();
+    if (this.disposed || !this.token) {
+      return;
+    }
+    if (this.channelId) {
+      const bags = snapPollSec(this.prefs.bagsPollSec);
+      this.pollTimerBags = setInterval(() => {
+        void this.pollBags();
+      }, bags * 1000);
+    }
+    if (this.fixChannelId) {
+      const fixes = snapPollSec(this.prefs.fixesPollSec);
+      this.pollTimerFixes = setInterval(() => {
+        void this.pollFixes();
+      }, fixes * 1000);
+    }
+  }
+
+  private clearPollTimers(): void {
+    if (this.pollTimerBags) {
+      clearInterval(this.pollTimerBags);
+      this.pollTimerBags = undefined;
+    }
+    if (this.pollTimerFixes) {
+      clearInterval(this.pollTimerFixes);
+      this.pollTimerFixes = undefined;
+    }
+  }
+
+  private resetFixes(): void {
+    this.fixChips = [];
+    this.fixHasMore = false;
+    this.fixNewest = '';
+    this.fixView = undefined;
+  }
+
+  private postFix(chips: Chip[], mode: 'replace' | 'append', hasMore: boolean): void {
+    this.fixHasMore = hasMore;
+    this.fixView = { type: 'fixChips', chips: this.fixChips, mode: 'replace', hasMore };
+    this.post({ type: 'fixChips', chips, mode, hasMore });
   }
 
   private async toggleSort(): Promise<void> {
@@ -612,7 +1029,6 @@ class BetaSession implements vscode.Disposable {
     }
     this.profiles[String(session.admin.id_profile)] = clonePrefs(this.prefs);
     const config: BetaConfig = {
-      key: this.key,
       admin: session.admin,
       links: session.links,
       projects: session.projects,
@@ -1067,6 +1483,8 @@ class BetaSession implements vscode.Disposable {
   }
 
   private clearChannel(): void {
+    this.pollGeneration += 1;
+    this.clearPollTimers();
     this.channelId = '';
     this.fixChannelId = '';
     this.guildId = '';
@@ -1078,6 +1496,8 @@ class BetaSession implements vscode.Disposable {
     this.hasMore = false;
     this.fetchOldest = '';
     this.fetchNewest = '';
+    this.resetFixes();
+    this.postFix([], 'replace', false);
     this.noteShell();
   }
 
@@ -1136,6 +1556,29 @@ function isBetaFixText(text: string): boolean {
   return text.split('\n').some((line) => line.trim() === 'beta_fix');
 }
 
+function createFailure(reason: 'exists' | 'failed' | 'orphan'): string {
+  if (reason === 'exists') {
+    return DATA_EXISTS;
+  }
+  if (reason === 'orphan') {
+    return CREATE_ORPHAN;
+  }
+  return CREATE_FAILED;
+}
+
+function credentialError(publishable: string, password: string): string {
+  if (!publishable || !password) {
+    return ENTER_CREDENTIALS;
+  }
+  if (/[\r\n]/.test(publishable)) {
+    return WRONG_CREDENTIALS;
+  }
+  if (password.length < 3) {
+    return SHORT_PASSWORD;
+  }
+  return '';
+}
+
 function fontsOf(prefs: ProfilePrefs): FontView {
   return {
     fontPage: prefs.fontPage,
@@ -1166,10 +1609,26 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 <body>
   <section id="boot"><span class="spinner"></span></section>
   <section id="auth" hidden>
-    <h1>Авторизация</h1>
-    <label for="key">public KEY</label>
+    <div class="auth-head">
+      <h1>Авторизация</h1>
+      <button id="auth-seal" class="history-btn" type="button" title="Хеш для Supabase" aria-label="Хеш для Supabase">${icon(SETTINGS6)}</button>
+    </div>
+    <div class="auth-tabs" role="tablist">
+      <button type="button" class="auth-tab" id="tab-login" role="tab" aria-selected="true">Войти</button>
+      <button type="button" class="auth-tab" id="tab-create" role="tab" aria-selected="false">Создать</button>
+    </div>
+    <label class="auth-create" for="nickname" hidden>Имя профиля</label>
+    <input class="auth-create" id="nickname" type="text" spellcheck="false" autocomplete="off" hidden />
+    <label for="key">Публичный ключ</label>
     <input id="key" type="text" spellcheck="false" autocomplete="off" />
-    <button type="button" id="login"><span>Войти</span><span id="login-spin" class="spinner" hidden></span></button>
+    <label for="password">Пароль</label>
+    <div class="auth-password">
+      <input id="password" type="password" spellcheck="false" autocomplete="off" />
+      <button id="password-toggle" type="button" title="Показать пароль" aria-label="Показать пароль" aria-pressed="false">${icon(EYE, 'show')}${icon(EYE_OFF, 'hide')}</button>
+    </div>
+    <label class="auth-create" for="discord" hidden>Discord id</label>
+    <input class="auth-create" id="discord" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" hidden />
+    <button type="button" id="login"><span id="login-label">Войти</span><span id="login-spin" class="spinner" hidden></span></button>
     <p id="auth-error" class="error" hidden></p>
   </section>
   <div id="chrome" hidden>
@@ -1202,12 +1661,13 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <div class="toolbar-extra">
         <button id="toolbar-collapse" class="history-btn" type="button" title="Свернуть все группы" aria-label="Свернуть все группы">${icon(CONTRACT, 'collapse')}${icon(EXPAND, 'expand')}</button>
         <button id="toolbar-explorer" class="history-btn" type="button" title="Проводник" aria-label="Проводник">${icon(EXPLORER)}</button>
+        <button id="toolbar-seal" class="history-btn" type="button" title="Хеш для Supabase" aria-label="Хеш для Supabase">${icon(SETTINGS6)}</button>
         <button id="toolbar-settings" class="history-btn" type="button" title="Настройки" aria-label="Настройки">${icon(GEAR)}</button>
       </div>
     </div>
     <div class="bf-pages">
-      <button id="page-bags" class="bf-page-btn" type="button" aria-pressed="true">Bags</button>
-      <button id="page-fixes" class="bf-page-btn" type="button" aria-pressed="false">Fixes</button>
+      <button id="page-bags" class="bf-page-btn" type="button" aria-pressed="true">Баги</button>
+      <button id="page-fixes" class="bf-page-btn" type="button" aria-pressed="false">Релизный фикс</button>
     </div>
     <div class="bf-filters">
       <button id="sort-order" class="history-btn" type="button" aria-pressed="false" title="Сначала старые" aria-label="Сначала старые"><span class="scale-ico scale-ico-sort"></span></button>
@@ -1252,7 +1712,14 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
         </div>
       </form>
     </section>
-    <section id="fixes" class="bf-page" hidden></section>
+    <section id="fixes" class="bf-page" hidden>
+      <div id="fixes-wrap">
+        <div id="fixes-list">
+          <div id="fixes-chips"></div>
+        </div>
+        <div id="fixes-bar" hidden><div id="fixes-thumb"></div></div>
+      </div>
+    </section>
   </div>
   <script src="${script}"></script>
 </body>
@@ -1270,6 +1737,9 @@ const ADD = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColo
 const CONTRACT = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18 5L12 11L6 5H18ZM18 19L12 13L6 19H18Z"/></svg>`;
 const EXPAND = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M18 9L12 3L6 9H18ZM18 15L12 21L6 15H18Z"/></svg>`;
 const EXPLORER = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 5V19H19V5H12ZM4 3H20C20.5523 3 21 3.44772 21 4V20C21 20.5523 20.5523 21 20 21H4C3.44772 21 3 20.5523 3 20V4C3 3.44772 3.44772 3 4 3Z"/></svg>`;
+const SETTINGS6 = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.5 2.47363L23 11.9999L17.5 21.5262H6.5L1 11.9999L6.5 2.47363H17.5ZM8.63398 8.16979L13.634 16.83L15.366 15.83L10.366 7.16979L8.63398 8.16979Z"/></svg>`;
+const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
+const EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m2 2 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const GEAR = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7.99997 6C6.89497 6 5.99997 6.895 5.99997 8C5.99997 9.105 6.89497 10 7.99997 10C9.10497 10 9.99997 9.105 9.99997 8C9.99997 6.895 9.10497 6 7.99997 6ZM7.99997 9C7.44797 9 6.99997 8.552 6.99997 8C6.99997 7.448 7.44797 7 7.99997 7C8.55197 7 8.99997 7.448 8.99997 8C8.99997 8.552 8.55197 9 7.99997 9ZM14.565 9.715L13.279 8.628C13.245 8.599 13.213 8.567 13.184 8.533C12.888 8.186 12.931 7.667 13.279 7.372L14.565 6.285C14.693 6.177 14.742 6.003 14.691 5.844C14.386 4.903 13.882 4.04 13.219 3.308C13.139 3.22 13.027 3.172 12.912 3.172C12.865 3.172 12.818 3.18 12.773 3.196L11.186 3.761C11.144 3.776 11.1 3.788 11.056 3.796C11.006 3.805 10.956 3.81 10.907 3.81C10.515 3.81 10.167 3.532 10.094 3.134L9.79097 1.482C9.76097 1.318 9.63397 1.188 9.46997 1.153C8.98997 1.051 8.49897 1 8.00097 1C7.50297 1 7.01097 1.052 6.53097 1.153C6.36697 1.188 6.23997 1.318 6.20997 1.482L5.90797 3.134C5.89997 3.178 5.88797 3.221 5.87297 3.263C5.75197 3.6 5.43397 3.81 5.09397 3.81C5.00197 3.81 4.90797 3.794 4.81597 3.762L3.22897 3.197C3.18397 3.181 3.13597 3.173 3.08997 3.173C2.97497 3.173 2.86297 3.221 2.78297 3.309C2.11897 4.041 1.61597 4.904 1.30997 5.845C1.25797 6.004 1.30797 6.178 1.43597 6.286L2.72197 7.373C2.75597 7.402 2.78797 7.434 2.81697 7.468C3.11297 7.815 3.06997 8.334 2.72197 8.629L1.43597 9.716C1.30797 9.824 1.25897 9.998 1.30997 10.157C1.61497 11.098 2.11897 11.961 2.78297 12.693C2.86297 12.781 2.97497 12.829 3.08997 12.829C3.13697 12.829 3.18397 12.821 3.22897 12.805L4.81597 12.24C4.85797 12.225 4.90197 12.213 4.94597 12.205C4.99597 12.196 5.04597 12.192 5.09497 12.192C5.48697 12.192 5.83497 12.47 5.90797 12.868L6.20997 14.52C6.23997 14.684 6.36697 14.814 6.53097 14.849C7.01097 14.951 7.50297 15.002 8.00097 15.002C8.49897 15.002 8.99097 14.95 9.46997 14.849C9.63397 14.814 9.76097 14.684 9.79097 14.52L10.094 12.868C10.102 12.824 10.114 12.781 10.129 12.739C10.25 12.402 10.568 12.192 10.908 12.192C11 12.192 11.094 12.208 11.186 12.24L12.772 12.805C12.818 12.821 12.865 12.829 12.911 12.829C13.026 12.829 13.138 12.781 13.218 12.693C13.882 11.961 14.385 11.098 14.69 10.157C14.742 9.998 14.692 9.824 14.564 9.716L14.565 9.715ZM12.728 11.726L11.521 11.296C11.323 11.226 11.117 11.19 10.908 11.19C10.139 11.19 9.44697 11.676 9.18797 12.399C9.15397 12.492 9.12897 12.588 9.11097 12.686L8.88097 13.937C8.59097 13.979 8.29597 14 8.00097 14C7.70597 14 7.41097 13.979 7.11997 13.936L6.89097 12.685C6.73197 11.818 5.97697 11.189 5.09497 11.189C4.98697 11.189 4.87697 11.199 4.76597 11.219C4.66897 11.237 4.57397 11.262 4.47997 11.295L3.27297 11.725C2.90497 11.264 2.61097 10.759 2.39397 10.214L3.36797 9.391C3.74097 9.076 3.96797 8.634 4.00797 8.148C4.04797 7.662 3.89497 7.19 3.57797 6.818C3.51397 6.743 3.44297 6.672 3.36797 6.608L2.39397 5.785C2.61097 5.24 2.90497 4.734 3.27297 4.274L4.47997 4.704C4.67797 4.774 4.88397 4.81 5.09397 4.81C5.86297 4.81 6.55497 4.324 6.81397 3.601C6.84797 3.507 6.87297 3.411 6.89097 3.314L7.11997 2.063C7.41097 2.021 7.70597 1.999 8.00097 1.999C8.29597 1.999 8.59097 2.02 8.88097 2.062L9.10997 3.313C9.26897 4.18 10.024 4.809 10.906 4.809C11.014 4.809 11.124 4.799 11.234 4.779C11.331 4.761 11.427 4.736 11.521 4.703L12.728 4.273C13.096 4.733 13.39 5.239 13.607 5.784L12.634 6.607C12.261 6.922 12.033 7.364 11.994 7.85C11.954 8.336 12.107 8.809 12.424 9.18C12.489 9.256 12.559 9.326 12.635 9.39L13.609 10.213C13.392 10.758 13.098 11.264 12.73 11.724L12.728 11.726Z"/></svg>`;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {

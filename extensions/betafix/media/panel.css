@@ -41,12 +41,61 @@ body {
 #auth {
   display: flex;
   flex-direction: column;
+  align-items: center;
   gap: 8px;
   padding: 16px;
 }
 
+.auth-head,
+.auth-tabs,
+#auth label,
+#auth input,
+.auth-password,
+#login,
+#auth-error {
+  width: 100%;
+  max-width: 300px;
+}
+
+.auth-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.auth-tabs {
+  display: flex;
+  gap: 4px;
+}
+
+.auth-tab {
+  flex: 1;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  font: inherit;
+  cursor: pointer;
+}
+
+.auth-tab:hover:not(:disabled):not([aria-selected='true']) {
+  color: var(--vscode-foreground);
+}
+
+.auth-tab[aria-selected='true'] {
+  color: var(--vscode-foreground);
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.auth-tab:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 #auth h1 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 13px;
   font-weight: 600;
 }
@@ -55,8 +104,7 @@ body {
   color: var(--vscode-descriptionForeground);
 }
 
-#key {
-  width: 100%;
+#auth input {
   padding: 6px 8px;
   color: var(--vscode-input-foreground);
   background: var(--vscode-input-background);
@@ -65,12 +113,58 @@ body {
   font: inherit;
 }
 
+.auth-password {
+  position: relative;
+}
+
+.auth-password input {
+  max-width: none;
+  padding-right: 28px;
+}
+
+#password-toggle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  padding: 0;
+  border: none;
+  border-radius: 2px;
+  background: transparent;
+  color: var(--vscode-descriptionForeground);
+  cursor: pointer;
+}
+
+#password-toggle:hover:not(:disabled) {
+  color: var(--vscode-foreground);
+}
+
+#password-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+#password-toggle .tool-icon[data-mode='hide'] {
+  display: none;
+}
+
+#password-toggle.is-shown .tool-icon[data-mode='show'] {
+  display: none;
+}
+
+#password-toggle.is-shown .tool-icon[data-mode='hide'] {
+  display: inline-flex;
+}
+
 #login {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
-  align-self: flex-start;
   margin-top: 4px;
   padding: 4px 12px;
   color: var(--vscode-button-foreground);
@@ -119,31 +213,36 @@ body {
   padding: 8px 12px 0;
 }
 
-#list-wrap {
+#list-wrap,
+#fixes-wrap {
   position: relative;
   flex: 1;
   min-height: 0;
 }
 
-#list {
+#list,
+#fixes-list {
   height: 100%;
   overflow: auto;
   scrollbar-width: none;
   overflow-anchor: none;
 }
 
-#list::-webkit-scrollbar {
+#list::-webkit-scrollbar,
+#fixes-list::-webkit-scrollbar {
   display: none;
 }
 
-#chips {
+#chips,
+#fixes-chips {
   --branch-gap: 18px;
   display: flex;
   flex-direction: column;
   padding: 8px 12px 0 var(--branch-gap);
 }
 
-#chips::after {
+#chips::after,
+#fixes-chips::after {
   content: "";
   display: block;
   flex: 0 0 auto;
@@ -481,7 +580,8 @@ button.pill {
   width: 16px;
 }
 
-#bar {
+#bar,
+#fixes-bar {
   position: absolute;
   top: 0;
   right: 0;
@@ -490,7 +590,8 @@ button.pill {
   pointer-events: none;
 }
 
-#thumb {
+#thumb,
+#fixes-thumb {
   width: 4px;
   border-radius: 2px;
   background: var(--vscode-scrollbarSlider-background);
@@ -910,6 +1011,10 @@ button.pill {
 
 .bf-key-error {
   font-size: 11px;
+}
+
+.bf-pages {
+  flex-wrap: wrap;
 }
 
 .bf-pages,

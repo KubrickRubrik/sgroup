@@ -1,12 +1,34 @@
 import * as crypto from 'crypto';
 import * as vscode from 'vscode';
-import { isFontField, type FontField, type ProfilePrefs } from './config';
+import {
+  isFontField,
+  isPollField,
+  POLL_MAX,
+  POLL_MIN,
+  POLL_STEP,
+  type FontField,
+  type PollField,
+  type ProfilePrefs,
+} from './config';
 
 const FIELDS: { field: FontField; label: string; min: string; max: string; step: string }[] = [
   { field: 'fontPage', label: 'Текст вкладок', min: '0.6', max: '2', step: '0.05' },
   { field: 'fontChip', label: 'Текст чипа', min: '0.6', max: '2', step: '0.05' },
   { field: 'fontQuote', label: 'Текст пользователя', min: '0.6', max: '2', step: '0.05' },
   { field: 'fontScale', label: 'Множитель', min: '1', max: '5', step: '0.1' },
+];
+
+const POLLS: { field: PollField; label: string; note: string }[] = [
+  {
+    field: 'bagsPollSec',
+    label: 'Интервал канала Баги',
+    note: 'Как часто запрашивать канал Discord экрана Баги (10–60 с, шаг 5).',
+  },
+  {
+    field: 'fixesPollSec',
+    label: 'Интервал канала Релизный фикс',
+    note: 'Как часто запрашивать канал Discord экрана Релизный фикс (10–60 с, шаг 5).',
+  },
 ];
 
 export class BetaSettings implements vscode.Disposable {
@@ -16,6 +38,7 @@ export class BetaSettings implements vscode.Disposable {
 
   constructor(
     private readonly onChange: (field: FontField, value: number) => void,
+    private readonly onPoll: (field: PollField, value: number) => void,
     private readonly onOpenLinks: (value: boolean) => void,
   ) {}
 
@@ -55,6 +78,8 @@ export class BetaSettings implements vscode.Disposable {
       fontChip: prefs.fontChip,
       fontQuote: prefs.fontQuote,
       fontScale: prefs.fontScale,
+      bagsPollSec: prefs.bagsPollSec,
+      fixesPollSec: prefs.fixesPollSec,
       openLinksInCursor: prefs.openLinksInCursor,
     });
   }
@@ -81,6 +106,10 @@ export class BetaSettings implements vscode.Disposable {
       this.onChange(row.field, row.value);
       return;
     }
+    if (row.type === 'setPoll' && typeof row.field === 'string' && isPollField(row.field) && typeof row.value === 'number') {
+      this.onPoll(row.field, row.value);
+      return;
+    }
     if (row.type === 'setOpenLinksInCursor' && typeof row.value === 'boolean') {
       this.onOpenLinks(row.value);
     }
@@ -95,6 +124,14 @@ function html(): string {
         <input id="${field.field}" type="range" min="${field.min}" max="${field.max}" step="${field.step}">
         <span class="value" data-for="${field.field}"></span>
       </div>`,
+  ).join('');
+  const polls = POLLS.map(
+    (field) => `<div class="row">
+        <label for="${field.field}">${field.label}</label>
+        <input id="${field.field}" type="range" min="${POLL_MIN}" max="${POLL_MAX}" step="${POLL_STEP}">
+        <span class="value" data-for="${field.field}"></span>
+      </div>
+      <p class="note">${field.note}</p>`,
   ).join('');
   return `<!DOCTYPE html>
 <html lang="ru">
@@ -155,10 +192,19 @@ function html(): string {
       font-variant-numeric: tabular-nums;
       text-align: right;
     }
+    .note {
+      color: var(--vscode-descriptionForeground);
+      font-size: 0.9em;
+      margin: -4px 0 14px;
+    }
   </style>
 </head>
 <body>
   <main>
+    <section>
+      <h2>Каналы Discord</h2>
+      ${polls}
+    </section>
     <section>
       <h2>Шрифт</h2>
       ${rows}
@@ -173,12 +219,14 @@ function html(): string {
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const fields = ['fontPage', 'fontChip', 'fontQuote', 'fontScale'];
+    const polls = ['bagsPollSec', 'fixesPollSec'];
     const scroll = document.scrollingElement || document.documentElement;
     const bar = document.getElementById('bar');
     const thumb = document.getElementById('thumb');
     scroll.classList.add('bf-thin');
 
     function label(field, value) {
+      if (polls.indexOf(field) >= 0) return Math.round(Number(value)) + ' с';
       if (field === 'fontScale') return Number(value).toFixed(1) + '×';
       return Number(value).toFixed(2);
     }
@@ -187,7 +235,7 @@ function html(): string {
     const openLinksLabel = document.querySelector('[data-for="openLinksInCursor"]');
 
     function paint(fonts) {
-      fields.forEach((field) => {
+      fields.concat(polls).forEach((field) => {
         const input = document.getElementById(field);
         const value = document.querySelector('[data-for="' + field + '"]');
         const next = fonts[field];
@@ -222,6 +270,15 @@ function html(): string {
         const value = document.querySelector('[data-for="' + field + '"]');
         if (value) value.textContent = label(field, Number(input.value));
         vscode.postMessage({ type: 'setFont', field: field, value: Number(input.value) });
+      });
+    });
+
+    polls.forEach((field) => {
+      const input = document.getElementById(field);
+      input.addEventListener('input', () => {
+        const value = document.querySelector('[data-for="' + field + '"]');
+        if (value) value.textContent = label(field, Number(input.value));
+        vscode.postMessage({ type: 'setPoll', field: field, value: Number(input.value) });
       });
     });
 
