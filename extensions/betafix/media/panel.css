@@ -1310,6 +1310,29 @@ button.pill {
   pointer-events: auto;
 }
 
+.talk-fix-wait {
+  align-items: center;
+  color: #5ee0b5;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 22px;
+  justify-content: center;
+  width: 22px;
+}
+
+.talk-fix-wait[hidden] {
+  display: none;
+}
+
+.talk-fix-wait .spinner {
+  height: 14px;
+  width: 14px;
+}
+
+.follow.fix-thread[hidden] {
+  display: none;
+}
+
 .bf-talk {
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
   border-top: 1px solid var(--vscode-widget-border, transparent);

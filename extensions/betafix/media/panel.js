@@ -286,6 +286,9 @@
       article.hidden = !showErrors;
     });
     chips.querySelectorAll('.talk').forEach((row) => {
+      if (row.closest('.fix-thread')) {
+        return;
+      }
       row.hidden = !showMessages && !row.classList.contains('is-fix');
     });
     syncDayMarks(chips);
@@ -997,6 +1000,7 @@
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'talk-fix';
+    button.dataset.url = url;
     const plate = document.createElement('span');
     plate.className = 'talk-fix-plate';
     plate.append(checkIcon());
@@ -1010,12 +1014,147 @@
       if (event.target instanceof Element && event.target.closest('.chevron')) {
         return;
       }
-      if (!url) {
-        return;
-      }
-      vscode.postMessage({ type: 'confirmOpenLinkUrl', url: url });
+      onFixClick(button);
     });
     return button;
+  }
+
+  function onFixClick(button) {
+    const talk = button.closest('.talk');
+    const main = button.closest('.talk-main');
+    if (!talk || !main || button.classList.contains('is-loading')) {
+      return;
+    }
+    const follow = main.querySelector(':scope > .follow.fix-thread');
+    if (follow) {
+      setFixOpen(button, follow.hidden);
+      return;
+    }
+    const url = button.dataset.url || '';
+    const id = talk.dataset.id || '';
+    if (!url || !id) {
+      return;
+    }
+    button.classList.add('is-loading');
+    button.setAttribute('aria-busy', 'true');
+    const wait = ensureFixWait(button);
+    wait.hidden = false;
+    vscode.postMessage({ type: 'loadFix', id: id, url: url });
+  }
+
+  function ensureFixWait(button) {
+    const line = button.parentElement;
+    const found = line && line.querySelector(':scope > .talk-fix-wait');
+    if (found) {
+      return found;
+    }
+    const wait = document.createElement('span');
+    wait.className = 'talk-fix-wait';
+    wait.hidden = true;
+    wait.setAttribute('aria-hidden', 'true');
+    const spin = document.createElement('span');
+    spin.className = 'spinner';
+    wait.append(spin);
+    button.insertAdjacentElement('afterend', wait);
+    return wait;
+  }
+
+  function ensureFixCaret(button) {
+    const found = button.querySelector(':scope > .fix-caret');
+    if (found) {
+      return found;
+    }
+    const caret = document.createElement('span');
+    caret.className = 'chevron fix-caret';
+    caret.append(caretIcon());
+    button.append(caret);
+    caret.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const follow = button.closest('.talk-main')?.querySelector(':scope > .follow.fix-thread');
+      if (!follow) {
+        return;
+      }
+      setFixOpen(button, follow.hidden);
+    });
+    return caret;
+  }
+
+  function setFixOpen(button, open) {
+    const talk = button.closest('.talk');
+    const main = button.closest('.talk-main');
+    const follow = main && main.querySelector(':scope > .follow.fix-thread');
+    if (!follow) {
+      return;
+    }
+    follow.hidden = !open;
+    if (talk) {
+      talk.classList.toggle('is-open', open);
+    }
+    const caret = button.querySelector(':scope > .fix-caret');
+    if (caret) {
+      caret.classList.toggle('is-collapsed', !open);
+    }
+    button.setAttribute('aria-expanded', open ? 'true' : 'false');
+    const replies = follow.querySelector(':scope > .replies');
+    if (replies && open) {
+      layoutElbows(replies);
+    }
+    const box = button.closest('.replies') || chips;
+    if (box) {
+      layoutElbows(box);
+    }
+    updateBar();
+  }
+
+  function safeAvatar(url) {
+    return typeof url === 'string' && /^https:\/\/cdn\.discordapp\.com\/\S+$/.test(url) ? url : '';
+  }
+
+  function showFixBody(message) {
+    const id = typeof message.id === 'string' ? message.id : '';
+    if (!id || !chips) {
+      return;
+    }
+    const talks = Array.from(chips.querySelectorAll('.talk.is-fix')).filter((node) => node.dataset.id === id);
+    talks.forEach((talk) => {
+      const button = talk.querySelector('.talk-fix');
+      const main = talk.querySelector('.talk-main');
+      const wait = talk.querySelector('.talk-fix-wait');
+      if (button) {
+        button.classList.remove('is-loading');
+        button.removeAttribute('aria-busy');
+      }
+      if (wait) {
+        wait.hidden = true;
+      }
+      if (!button || !main || message.ok !== true) {
+        return;
+      }
+      let follow = main.querySelector(':scope > .follow.fix-thread');
+      if (!follow) {
+        follow = document.createElement('div');
+        follow.className = 'follow fix-thread is-open has-replies';
+        const box = document.createElement('div');
+        box.className = 'replies';
+        box.append(
+          replyElement({
+            id: 'fix-' + id,
+            name: typeof message.name === 'string' && message.name.trim() ? message.name.trim() : '—',
+            avatar: safeAvatar(message.avatar),
+            text: typeof message.text === 'string' ? message.text : '',
+          }),
+        );
+        follow.append(box);
+        main.append(follow);
+        layoutElbows(box);
+      }
+      ensureFixCaret(button);
+      setFixOpen(button, true);
+    });
+    if (message.ok !== true) {
+      showNotice('Не удалось загрузить сообщение', 'error');
+    }
   }
 
   function iconButton(className, label, pathD, width) {
@@ -2426,6 +2565,10 @@
     }
     if (message.type === 'thread' && typeof message.id === 'string') {
       showThread(message);
+      return;
+    }
+    if (message.type === 'fixBody') {
+      showFixBody(message);
       return;
     }
     if (message.type === 'copied') {

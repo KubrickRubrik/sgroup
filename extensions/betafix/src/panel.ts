@@ -18,11 +18,13 @@ import {
 } from './config';
 import {
   channelGuildId,
+  discordMessageRef,
   listMessages,
   listThreadReplies,
   loadDiscordFace,
   messageThreadId,
   messageUrl,
+  readMessage,
   PAGE,
   postAsFace,
   postMessage,
@@ -62,6 +64,9 @@ const NO_PROJECTS = 'Нет доступных проектов';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
 const SEND_ERROR = 'Не всё записалось';
 const SEND_REFUSED = 'Не удалось отправить';
+const NO_REPORT_ID = 'Нет ID отчёта';
+const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
+const REPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DISCORD_PROFILE = 'Не удалось прочитать профиль Discord';
 const WEBHOOK_DENIED = 'Боту Discord нужно право «Управлять вебхуками»';
 
@@ -94,6 +99,8 @@ type ViewMessage =
   | { type: 'fixChips'; chips: Chip[]; mode: 'replace' | 'append'; hasMore: boolean }
   | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean; force?: boolean }
   | { type: 'threadIdle'; id: string }
+  | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
+  | { type: 'fixBody'; id: string; ok: false }
   | { type: 'sendResult'; accepted: boolean; notice?: string }
   | { type: 'banner'; text: string }
   | { type: 'idle' }
@@ -317,6 +324,10 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'confirmOpenLinkUrl' && typeof row.url === 'string') {
       await this.confirmOpenLink(row.url);
+      return;
+    }
+    if (row.type === 'loadFix' && typeof row.id === 'string' && typeof row.url === 'string') {
+      await this.loadFix(row.id, row.url);
       return;
     }
     if (row.type === 'clipboardWrite' && typeof row.text === 'string') {
@@ -656,6 +667,31 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     this.settings?.push(this.prefs);
+  }
+
+  /** Text, avatar and name of the message linked from a beta_fix chip. */
+  private async loadFix(id: string, url: string): Promise<void> {
+    const ref = discordMessageRef(url);
+    if (!/^\d{5,}$/.test(id) || !this.token || !ref) {
+      this.post({ type: 'fixBody', id, ok: false });
+      return;
+    }
+    const message = await readMessage(this.token, ref.channelId, ref.messageId);
+    if (this.disposed) {
+      return;
+    }
+    if (!message) {
+      this.post({ type: 'fixBody', id, ok: false });
+      return;
+    }
+    this.post({
+      type: 'fixBody',
+      id,
+      ok: true,
+      name: message.name,
+      avatar: message.avatar,
+      text: message.text,
+    });
   }
 
   /** Same path as Syn3: Cursor Simple Browser, or a confirm then the system browser. */
@@ -1282,6 +1318,10 @@ class BetaSession implements vscode.Disposable {
     }
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
     const discordBody = face ? text : `${nick}\n${text}`;
+    if (betaFix) {
+      await this.sendBetaFix(text, ids, nick, discordBody);
+      return;
+    }
     let failed = false;
     if (ids.length === 0) {
       failed = !(await this.postToChannel(discordBody));
@@ -1292,10 +1332,8 @@ class BetaSession implements vscode.Disposable {
         this.post({ type: 'sendResult', accepted: false, notice: this.deliveryNotice || SEND_REFUSED });
         return;
       }
-    } else if (!betaFix) {
-      failed = !(await this.postPlainThreads(ids, discordBody));
     } else {
-      failed = !(await this.postBetaFix(text, ids, nick, discordBody));
+      failed = !(await this.postPlainThreads(ids, discordBody));
     }
     if (this.disposed) {
       return;
@@ -1305,6 +1343,66 @@ class BetaSession implements vscode.Disposable {
       accepted: true,
       notice: failed ? this.deliveryNotice || SEND_ERROR : undefined,
     });
+  }
+
+  private async sendBetaFix(text: string, ids: string[], nick: string, discordBody: string): Promise<void> {
+    const reportIds = this.reportIds(ids);
+    if (!reportIds) {
+      this.post({ type: 'sendResult', accepted: false, notice: NO_REPORT_ID });
+      return;
+    }
+    const saved = await this.saveBetaFix(text, ids, reportIds);
+    if (this.disposed) {
+      return;
+    }
+    if (!saved) {
+      this.post({ type: 'sendResult', accepted: false, notice: SEND_ERROR });
+      return;
+    }
+    const delivered =
+      ids.length === 0
+        ? await this.postToChannel(discordBody)
+        : await this.deliverBetaFix(ids, nick, discordBody);
+    if (this.disposed) {
+      return;
+    }
+    this.post({
+      type: 'sendResult',
+      accepted: true,
+      notice: delivered ? undefined : DISCORD_PARTIAL,
+    });
+  }
+
+  private reportIds(ids: string[]): string[] | undefined {
+    if (ids.length === 0) {
+      return [];
+    }
+    const reports: string[] = [];
+    for (const id of ids) {
+      const chip = this.chips.find((item) => item.id === id);
+      const recordId = chip?.recordId.trim() ?? '';
+      if (!REPORT_UUID.test(recordId)) {
+        return undefined;
+      }
+      reports.push(recordId);
+    }
+    return reports;
+  }
+
+  private async saveBetaFix(text: string, ids: string[], reportIds: string[]): Promise<boolean> {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    if (!session || !project) {
+      return false;
+    }
+    const inserted = await insertBetaFix(this.key, {
+      text,
+      id_profile: session.admin.id_profile,
+      id_project: project.id_project,
+      reply_to_id_message: ids,
+      reportIds,
+    });
+    return inserted.ok;
   }
 
   private async postToChannel(content: string): Promise<boolean> {
@@ -1336,53 +1434,34 @@ class BetaSession implements vscode.Disposable {
     return ok;
   }
 
-  private async postBetaFix(text: string, ids: string[], nick: string, discordBody: string): Promise<boolean> {
+  private async deliverBetaFix(ids: string[], nick: string, discordBody: string): Promise<boolean> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
-    let ok = true;
-    if (!session || !project) {
-      ok = false;
-    } else {
-      const inserted = await insertBetaFix(this.key, {
-        text,
-        id_profile: session.admin.id_profile,
-        id_project: project.id_project,
-        reply_to_id_message: ids,
-      });
-      if (!inserted.ok) {
-        ok = false;
-      }
-    }
     const fixChannel = project?.id_channel_fix || this.fixChannelId;
-    let link = '';
     if (!fixChannel) {
-      ok = false;
-    } else {
-      const posted = await this.deliver(fixChannel, discordBody);
-      if (!posted) {
-        ok = false;
-      } else {
-        this.rememberGuild(posted.guildId);
-        const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
-        link = messageUrl(guild, posted.channelId, posted.id);
-        if (!link) {
-          ok = false;
-        }
-      }
+      return false;
     }
+    const posted = await this.deliver(fixChannel, discordBody);
+    if (!posted) {
+      return false;
+    }
+    this.rememberGuild(posted.guildId);
+    const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
+    const link = messageUrl(guild, posted.channelId, posted.id);
     if (!link) {
-      return ok;
+      return false;
     }
     const body = `beta_fix\nсообщен [релизный фикс](${link})\nОтветил: ${nick}`;
-    const posted: string[] = [];
+    const postedIds: string[] = [];
+    let ok = true;
     for (const id of ids) {
       if (await this.postIntoThread(id, body)) {
-        posted.push(id);
+        postedIds.push(id);
       } else {
         ok = false;
       }
     }
-    for (const id of posted) {
+    for (const id of postedIds) {
       if (!(await this.refreshThread(id))) {
         ok = false;
       }

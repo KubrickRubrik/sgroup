@@ -267,6 +267,58 @@ export function messageUrl(guildId: string, channelId: string, messageId: string
   return `https://discord.com/channels/${guildId}/${channelId}/${messageId}`;
 }
 
+export interface FixBody {
+  name: string;
+  avatar: string;
+  text: string;
+}
+
+/** Discord message link: https://discord.com/channels/{guild}/{channel}/{message} */
+export function discordMessageRef(url: string): { channelId: string; messageId: string } | undefined {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return undefined;
+  }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'discord.com') {
+    return undefined;
+  }
+  const parts = parsed.pathname.split('/').filter((part) => part.length > 0);
+  if (parts.length < 4 || parts[0] !== 'channels') {
+    return undefined;
+  }
+  const channelId = snowflake(parts[2]);
+  const messageId = snowflake(parts[3]);
+  if (!channelId || !messageId) {
+    return undefined;
+  }
+  return { channelId, messageId };
+}
+
+export async function readMessage(
+  token: string,
+  channelId: string,
+  messageId: string,
+): Promise<FixBody | undefined> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return undefined;
+  }
+  const body = await discordSend(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (!body) {
+    return undefined;
+  }
+  const reply = asReply(body);
+  if (!reply) {
+    return undefined;
+  }
+  return { name: reply.name, avatar: reply.avatar, text: reply.text };
+}
+
 async function discordSend(
   token: string,
   method: 'GET' | 'POST',

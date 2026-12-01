@@ -30,6 +30,7 @@ export interface BetaFixInsert {
   id_profile: number;
   id_project: number;
   reply_to_id_message: string[];
+  reportIds: string[];
 }
 
 export interface AdminListItem {
@@ -197,12 +198,22 @@ export async function insertBetaFix(
     return { ok: false };
   }
   const ids = row.reply_to_id_message.filter((id) => /^\d{5,}$/.test(id));
-  const result = await write(key, '/beta_feedback_fixes', {
+  const payload: {
+    text: string;
+    id_profile: number;
+    id_project: number;
+    reply_to_id_message: string[];
+    beta_feedback_fixes_links?: { report_id: string }[];
+  } = {
     text: row.text,
     id_profile: row.id_profile,
     id_project: row.id_project,
     reply_to_id_message: ids,
-  });
+  };
+  if (row.reportIds.length > 0) {
+    payload.beta_feedback_fixes_links = row.reportIds.map((reportId) => ({ report_id: reportId }));
+  }
+  const result = await write(key, '/beta_feedback_fixes', payload);
   return result.ok ? { ok: true } : { ok: false };
 }
 
