@@ -3,6 +3,7 @@ export const PAGE = 10;
 const THREAD_INITIAL = 3;
 const THREAD_PAGE = 5;
 const USER_TYPES = new Set([0, 19, 20, 23]);
+const THREAD_CREATED = 18;
 const ERROR_TITLE = 'Ошибка в бете';
 const IDEA_TITLE = 'Предложение по бете';
 const RELEASE_TITLE = 'beta_release_fix';
@@ -311,7 +312,47 @@ export async function startThread(
   if (!threadId) {
     return { ok: false };
   }
+  await deleteThreadCreated(token, channelId, threadId);
   return { ok: true, threadId };
+}
+
+async function deleteThreadCreated(token: string, channelId: string, threadId: string): Promise<void> {
+  const params = new URLSearchParams();
+  params.set('limit', '10');
+  const body = await getMessages(token, channelId, params);
+  if (!body) {
+    return;
+  }
+  for (const item of body) {
+    const messageId = threadCreatedMessageId(item, threadId);
+    if (!messageId) {
+      continue;
+    }
+    await discordCall(
+      token,
+      'DELETE',
+      `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+    );
+    return;
+  }
+}
+
+function threadCreatedMessageId(value: unknown, threadId: string): string {
+  if (typeof value !== 'object' || value === null) {
+    return '';
+  }
+  const row = value as { id?: unknown; type?: unknown; message_reference?: unknown };
+  if (row.type !== THREAD_CREATED) {
+    return '';
+  }
+  if (typeof row.message_reference !== 'object' || row.message_reference === null) {
+    return '';
+  }
+  const reference = row.message_reference as { channel_id?: unknown };
+  if (snowflake(reference.channel_id) !== threadId) {
+    return '';
+  }
+  return snowflake(row.id);
 }
 
 export async function messageThreadId(
@@ -421,7 +462,7 @@ async function discordSend(
 
 async function discordCall(
   token: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'DELETE',
   path: string,
   payload?: unknown,
 ): Promise<{ status: number; body: unknown } | undefined> {

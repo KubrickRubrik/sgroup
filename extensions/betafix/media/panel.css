@@ -380,6 +380,14 @@ button.pill {
   background: #5b6b80;
 }
 
+.talk .avatar.is-error {
+  background: #f2554a;
+}
+
+.talk .avatar.is-idea {
+  background: #37beb0;
+}
+
 .avatar svg,
 .avatar img {
   display: block;
@@ -545,12 +553,47 @@ button.pill {
   min-width: 0;
 }
 
+.talk.is-release.is-error {
+  --thread: #f2554a;
+}
+
+.talk.is-release.is-idea {
+  --thread: #37beb0;
+}
+
 .release-head {
+  align-self: flex-start;
+  background: #222833;
+  border: 1px solid #515c70;
+  border-radius: 999px;
+  color: #f3f4f6;
   flex-wrap: wrap;
+  max-width: 100%;
+  min-height: 36px;
+  padding: 5px 10px 5px 6px;
+  width: fit-content;
+}
+
+.talk.is-release.is-idea:not(.is-error) > .body .release-head {
+  background: #1a2e2c;
+  border-color: #2f6f68;
+  color: #b7e6e1;
+}
+
+.talk.is-release.is-error.is-idea > .body .release-head {
+  background:
+    linear-gradient(90deg, #2a2428, #1a2a28) padding-box,
+    linear-gradient(90deg, #f2554a, #37beb0) border-box;
+  border-color: transparent;
+  color: #f3f4f6;
+}
+
+.talk.is-release.is-error.is-idea .follow.has-replies > .quote-wrap::before {
+  background: linear-gradient(#f2554a, #37beb0);
 }
 
 .release-title {
-  color: var(--vscode-foreground);
+  color: inherit;
   font-size: calc(13px * var(--bf-chip, 1) * var(--bf-scale, 1));
   font-weight: 600;
   min-width: 0;
@@ -593,6 +636,8 @@ button.pill {
   background: #24302a;
   border: 1px solid color-mix(in srgb, #8fbfa8 18%, #24302a);
   color: #8fbfa8;
+  cursor: pointer;
+  flex: 0 0 auto;
 }
 
 .release-report-nick {

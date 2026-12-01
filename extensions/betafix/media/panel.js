@@ -531,6 +531,9 @@
   function avatarNode(url, tone) {
     const plate = document.createElement('span');
     plate.className = 'avatar';
+    if (tone === 'error' || tone === 'idea') {
+      plate.classList.add(tone === 'idea' ? 'is-idea' : 'is-error');
+    }
     if (url) {
       const image = document.createElement('img');
       image.alt = '';
@@ -627,6 +630,67 @@
     return '#6e6e6e';
   }
 
+  let elbowMix = 0;
+
+  function elbowColors(node) {
+    if (!node) {
+      return ['#6e6e6e'];
+    }
+    if (node.classList.contains('is-release')) {
+      const tones = String(node.dataset.tones || '')
+        .split(',')
+        .filter((tone) => tone === 'error' || tone === 'idea');
+      if (tones.length > 0) {
+        return tones.map((tone) => (tone === 'idea' ? '#37beb0' : '#f2554a'));
+      }
+    }
+    return [toneColor(node)];
+  }
+
+  function elbowPaint(colors) {
+    if (colors.length > 1) {
+      return 'linear-gradient(to bottom, ' + colors.join(', ') + ')';
+    }
+    return colors[0] || '#6e6e6e';
+  }
+
+  function paintElbow(elbow, colors) {
+    const svg = elbow.querySelector('svg');
+    const path = elbow.querySelector('path');
+    if (!svg || !path || colors.length === 0) {
+      return;
+    }
+    let gradient = svg.querySelector('linearGradient');
+    if (colors.length < 2) {
+      if (gradient) {
+        gradient.remove();
+      }
+      path.setAttribute('stroke', 'currentColor');
+      elbow.style.color = colors[0];
+      return;
+    }
+    if (!gradient) {
+      elbowMix += 1;
+      gradient = document.createElementNS('http://www.w3.org/2000/svg', 'linearGradient');
+      gradient.setAttribute('id', 'bf-elbow-' + elbowMix);
+      gradient.setAttribute('gradientUnits', 'objectBoundingBox');
+      gradient.setAttribute('x1', '0');
+      gradient.setAttribute('y1', '0');
+      gradient.setAttribute('x2', '0');
+      gradient.setAttribute('y2', '1');
+      svg.insertBefore(gradient, path);
+    }
+    gradient.replaceChildren();
+    colors.forEach((color, index) => {
+      const stop = document.createElementNS('http://www.w3.org/2000/svg', 'stop');
+      stop.setAttribute('offset', String(index / (colors.length - 1)));
+      stop.setAttribute('stop-color', color);
+      gradient.append(stop);
+    });
+    path.setAttribute('stroke', 'url(#' + gradient.getAttribute('id') + ')');
+    elbow.style.color = colors[0];
+  }
+
   function layoutElbows(parent) {
     const nodes = Array.from(parent.children).filter(
       (node) =>
@@ -641,7 +705,9 @@
       const hasStamp = !!node.querySelector(':scope > .body > .stamp');
       const half = node.classList.contains('is-day')
         ? 11
-        : node.classList.contains('report') || node.classList.contains('is-fix')
+        : node.classList.contains('report') ||
+            node.classList.contains('is-fix') ||
+            node.classList.contains('is-release')
           ? 18
           : 11;
       const mid = (gapped ? ROW_GAP : 0) + (hasStamp ? STAMP_BLOCK + BODY_GAP : 0) + half;
@@ -668,9 +734,10 @@
         );
       }
       const next = nodes[index + 1];
-      const color = next ? toneColor(next) : toneColor(node);
-      const own = node.classList.contains('node') ? color : toneColor(node);
-      elbow.style.color = own;
+      const ownColors = node.classList.contains('node')
+        ? elbowColors(next || node)
+        : elbowColors(node);
+      paintElbow(elbow, ownColors);
       const stem = elbow.querySelector('.elbow-stem');
       if (!stem) {
         return;
@@ -678,7 +745,7 @@
       if (next) {
         stem.hidden = false;
         stem.style.top = turnY + 'px';
-        stem.style.background = toneColor(next);
+        stem.style.background = elbowPaint(elbowColors(next));
       } else {
         stem.hidden = true;
       }
@@ -782,6 +849,18 @@
     const head = document.createElement('div');
     head.className = 'talk-head release-head';
     const categories = Array.isArray(release.categories) ? release.categories : [];
+    const tones = [];
+    if (categories.includes('error')) {
+      tones.push('error');
+      row.classList.add('is-error');
+    }
+    if (categories.includes('idea')) {
+      tones.push('idea');
+      row.classList.add('is-idea');
+    }
+    if (tones.length > 0) {
+      row.dataset.tones = tones.join(',');
+    }
     categories.forEach((tone) => {
       head.append(avatarNode('', tone));
     });
@@ -837,7 +916,7 @@
       button.className = 'release-report';
       const id = document.createElement('span');
       id.className = 'release-report-id';
-      id.textContent = reportId;
+      id.textContent = reportId.slice(-4);
       id.title = reportId;
       button.append(id);
       const nickname = String(report.nickname || '').trim();
