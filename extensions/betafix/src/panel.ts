@@ -100,7 +100,8 @@ type ViewMessage =
   | ShellMessage
   | { type: 'fonts'; fonts: FontView }
   | { type: 'locks'; locks: string[] }
-  | { type: 'profileKey'; error: string };
+  | { type: 'profileKey'; error: string }
+  | { type: 'refreshing'; active: boolean };
 
 interface ThreadState {
   replies: Reply[];
@@ -141,6 +142,8 @@ class BetaSession implements vscode.Disposable {
   private pollGeneration = 0;
   private pollingBags = false;
   private pollingFixes = false;
+  private bagsQueue: Promise<void> = Promise.resolve();
+  private fixesQueue: Promise<void> = Promise.resolve();
   private pollTimerBags?: ReturnType<typeof setInterval>;
   private pollTimerFixes?: ReturnType<typeof setInterval>;
   private chips: Chip[] = [];
@@ -316,12 +319,28 @@ class BetaSession implements vscode.Disposable {
       await this.confirmOpenLink(row.url);
       return;
     }
+    if (row.type === 'clipboardWrite' && typeof row.text === 'string') {
+      const text = row.text.trim();
+      if (!text) {
+        return;
+      }
+      try {
+        await vscode.env.clipboard.writeText(text);
+      } catch {
+        // Clipboard may be unavailable in some hosts.
+      }
+      return;
+    }
     if (row.type === 'toggleExplorer') {
       await vscode.commands.executeCommand('workbench.action.toggleSidebarVisibility');
       return;
     }
     if (row.type === 'loadOlder') {
       await this.loadOlder();
+      return;
+    }
+    if (row.type === 'refreshPages') {
+      await this.refreshPages();
       return;
     }
     if (row.type === 'toggleSort') {
@@ -800,6 +819,39 @@ class BetaSession implements vscode.Disposable {
     };
   }
 
+  private queueBags(): Promise<void> {
+    const run = this.bagsQueue.then(() => this.pollBags());
+    this.bagsQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private queueFixes(): Promise<void> {
+    const run = this.fixesQueue.then(() => this.pollFixes());
+    this.fixesQueue = run.then(
+      () => undefined,
+      () => undefined,
+    );
+    return run;
+  }
+
+  private async refreshPages(): Promise<void> {
+    if (!this.session) {
+      return;
+    }
+    this.post({ type: 'refreshing', active: true });
+    try {
+      await this.queueBags();
+      await this.queueFixes();
+    } finally {
+      if (!this.disposed) {
+        this.post({ type: 'refreshing', active: false });
+      }
+    }
+  }
+
   private async pollBags(): Promise<void> {
     if (this.pollingBags || this.loadingOlder || this.busy || !this.token || !this.channelId || !this.fetchNewest) {
       return;
@@ -807,42 +859,27 @@ class BetaSession implements vscode.Disposable {
     const generation = this.pollGeneration;
     this.pollingBags = true;
     try {
-      const known = new Set(this.chips.map((chip) => chip.id));
-      const fresh: Chip[] = [];
-      let cursor = this.fetchNewest;
-      for (let i = 0; i < 8; i++) {
-        const page = await listMessages(this.token, this.channelId, { after: cursor });
-        if (this.disposed || generation !== this.pollGeneration) {
-          return;
-        }
-        if (!page.ok) {
-          return;
-        }
-        if (page.page.newestId && newerId(page.page.newestId, this.fetchNewest) === page.page.newestId) {
-          this.fetchNewest = page.page.newestId;
-        }
-        for (const chip of page.page.chips) {
-          const painted = this.paintChip(chip);
-          if (known.has(painted.id) || !this.keepChip(painted)) {
-            continue;
-          }
-          known.add(painted.id);
-          fresh.push(painted);
-        }
-        if (!page.page.hasMore || !page.page.newestId || page.page.newestId === cursor) {
-          break;
-        }
-        cursor = page.page.newestId;
-      }
-      if (fresh.length === 0 || generation !== this.pollGeneration) {
+      const fresh = await this.pullNewer(
+        this.channelId,
+        this.fetchNewest,
+        new Set(this.chips.map((chip) => chip.id)),
+        (chip) => this.keepChip(chip),
+      );
+      if (!fresh || this.disposed || generation !== this.pollGeneration) {
         return;
       }
-      for (const chip of fresh) {
+      if (strictlyNewer(fresh.newest, this.fetchNewest)) {
+        this.fetchNewest = fresh.newest;
+      }
+      if (fresh.chips.length === 0) {
+        return;
+      }
+      for (const chip of fresh.chips) {
         this.placeChip(chip);
       }
       this.post({
         type: 'chips',
-        chips: this.sortOldest ? [...fresh].reverse() : fresh,
+        chips: this.sortOldest ? [...fresh.chips].reverse() : fresh.chips,
         mode: this.sortOldest ? 'arrive' : 'append',
         hasMore: this.hasMore,
       });
@@ -858,40 +895,72 @@ class BetaSession implements vscode.Disposable {
     const generation = this.pollGeneration;
     this.pollingFixes = true;
     try {
-      const known = new Set(this.fixChips.map((chip) => chip.id));
-      const fresh: Chip[] = [];
-      let cursor = this.fixNewest;
-      for (let i = 0; i < 8; i++) {
-        const page = await this.pullChannel(this.fixChannelId, { after: cursor });
-        if (this.disposed || generation !== this.pollGeneration) {
-          return;
-        }
-        if (!page.ok) {
-          return;
-        }
-        if (page.newest && newerId(page.newest, this.fixNewest) === page.newest) {
-          this.fixNewest = page.newest;
-        }
-        for (const chip of page.chips) {
-          if (known.has(chip.id)) {
-            continue;
-          }
-          known.add(chip.id);
-          fresh.push(chip);
-        }
-        if (!page.hasMore || !page.newest || page.newest === cursor) {
-          break;
-        }
-        cursor = page.newest;
-      }
-      if (fresh.length === 0 || generation !== this.pollGeneration) {
+      const fresh = await this.pullNewer(
+        this.fixChannelId,
+        this.fixNewest,
+        new Set(this.fixChips.map((chip) => chip.id)),
+        () => true,
+      );
+      if (!fresh || this.disposed || generation !== this.pollGeneration) {
         return;
       }
-      this.fixChips.push(...fresh);
-      this.postFix(fresh, 'append', this.fixHasMore);
+      if (strictlyNewer(fresh.newest, this.fixNewest)) {
+        this.fixNewest = fresh.newest;
+      }
+      if (fresh.chips.length === 0) {
+        return;
+      }
+      this.fixChips.push(...fresh.chips);
+      this.postFix(fresh.chips, 'append', this.fixHasMore);
     } finally {
       this.pollingFixes = false;
     }
+  }
+
+  /** Messages newer than `cursor`, oldest first, so the caller can append them at the bottom. */
+  private async pullNewer(
+    channelId: string,
+    cursor: string,
+    known: Set<string>,
+    accept: (chip: Chip) => boolean,
+  ): Promise<{ chips: Chip[]; newest: string } | undefined> {
+    const head = await listMessages(this.token, channelId, { limit: 100 });
+    if (!head.ok) {
+      return undefined;
+    }
+    const collected: Chip[] = [];
+    const take = (chips: Chip[]): void => {
+      for (const chip of chips) {
+        const painted = this.paintChip(chip);
+        if (!strictlyNewer(painted.id, cursor) || known.has(painted.id) || !accept(painted)) {
+          continue;
+        }
+        known.add(painted.id);
+        collected.push(painted);
+      }
+    };
+    const gap = head.page.hasMore && strictlyNewer(head.page.oldestId, cursor);
+    if (!gap) {
+      take(head.page.chips);
+      return { chips: collected, newest: head.page.newestId };
+    }
+    let edge = cursor;
+    let newest = head.page.newestId;
+    for (let i = 0; i < 8; i++) {
+      const page = await listMessages(this.token, channelId, { after: edge, limit: 100 });
+      if (!page.ok) {
+        return undefined;
+      }
+      take(page.page.chips);
+      if (strictlyNewer(page.page.newestId, newest)) {
+        newest = page.page.newestId;
+      }
+      if (!page.page.hasMore || !strictlyNewer(page.page.newestId, edge)) {
+        break;
+      }
+      edge = page.page.newestId;
+    }
+    return { chips: collected, newest };
   }
 
   private armPollTimers(): void {
@@ -902,13 +971,13 @@ class BetaSession implements vscode.Disposable {
     if (this.channelId) {
       const bags = snapPollSec(this.prefs.bagsPollSec);
       this.pollTimerBags = setInterval(() => {
-        void this.pollBags();
+        void this.queueBags();
       }, bags * 1000);
     }
     if (this.fixChannelId) {
       const fixes = snapPollSec(this.prefs.fixesPollSec);
       this.pollTimerFixes = setInterval(() => {
-        void this.pollFixes();
+        void this.queueFixes();
       }, fixes * 1000);
     }
   }
@@ -1666,6 +1735,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       </div>
     </div>
     <div class="bf-pages">
+      <button id="page-refresh" class="history-btn" type="button" title="Обновить" aria-label="Обновить"><span class="scale-ico scale-ico-refresh"></span></button>
       <button id="page-bags" class="bf-page-btn" type="button" aria-pressed="true">Баги</button>
       <button id="page-fixes" class="bf-page-btn" type="button" aria-pressed="false">Релизный фикс</button>
     </div>
@@ -1767,6 +1837,13 @@ function uniqueIds(ids: string[]): string[] {
     out.push(id);
   }
   return out;
+}
+
+function strictlyNewer(id: string, than: string): boolean {
+  if (!id || !than || id === than) {
+    return false;
+  }
+  return newerId(id, than) === id;
 }
 
 function newerId(left: string, right: string): string {

@@ -9,6 +9,7 @@ const IDEA_TITLE = 'Предложение по бете';
 export interface Chip {
   id: string;
   title: string;
+  recordId: string;
   screen: string;
   profileName: string;
   profileId: string;
@@ -50,10 +51,11 @@ interface TimedReply extends Reply {
 export async function listMessages(
   token: string,
   channelId: string,
-  cursor?: { before?: string; after?: string },
+  cursor?: { before?: string; after?: string; limit?: number },
 ): Promise<{ ok: true; page: MessagePage } | { ok: false }> {
+  const limit = pageLimit(cursor?.limit);
   const params = new URLSearchParams();
-  params.set('limit', String(PAGE));
+  params.set('limit', String(limit));
   if (cursor?.before) {
     params.set('before', cursor.before);
   } else if (cursor?.after) {
@@ -67,13 +69,14 @@ export async function listMessages(
     .map(asChip)
     .filter((chip): chip is Chip => chip !== undefined)
     .sort(byTimeThenId);
+  const edges = snowflakeEdges(body);
   return {
     ok: true,
     page: {
       chips,
-      hasMore: body.length === PAGE,
-      oldestId: messageId(body[body.length - 1]),
-      newestId: messageId(body[0]),
+      hasMore: body.length === limit,
+      oldestId: edges.oldestId,
+      newestId: edges.newestId,
     },
   };
 }
@@ -433,6 +436,7 @@ function talkChip(id: string, face: DiscordFace, text: string, timestamp: string
   return {
     id,
     title: '',
+    recordId: '',
     screen: '',
     profileName: '',
     profileId: '',
@@ -525,6 +529,7 @@ function asChip(value: unknown): Chip | undefined {
     return {
       id: row.id,
       title,
+      recordId: recordIdOf(embed?.fields),
       screen: fieldValue(embed?.fields, 'Экран'),
       profileName: profile.name,
       profileId: profile.id,
@@ -547,6 +552,7 @@ function asChip(value: unknown): Chip | undefined {
   return {
     id: reply.id,
     title: '',
+    recordId: '',
     screen: '',
     profileName: '',
     profileId: '',
@@ -569,6 +575,43 @@ function messageId(value: unknown): string {
   }
   const id = (value as { id?: unknown }).id;
   return typeof id === 'string' ? id : '';
+}
+
+function pageLimit(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return PAGE;
+  }
+  return Math.min(100, Math.max(1, Math.floor(value)));
+}
+
+function snowflakeEdges(body: unknown[]): { oldestId: string; newestId: string } {
+  let oldestId = '';
+  let newestId = '';
+  for (const row of body) {
+    const id = messageId(row);
+    if (!id) {
+      continue;
+    }
+    if (!oldestId || snowflakeNewer(oldestId, id) === oldestId) {
+      oldestId = id;
+    }
+    newestId = snowflakeNewer(newestId, id);
+  }
+  return { oldestId, newestId };
+}
+
+function snowflakeNewer(left: string, right: string): string {
+  if (!left) {
+    return right;
+  }
+  if (!right) {
+    return left;
+  }
+  try {
+    return BigInt(left) > BigInt(right) ? left : right;
+  } catch {
+    return left > right ? left : right;
+  }
 }
 
 function asReply(value: unknown): TimedReply | undefined {
@@ -620,6 +663,40 @@ function textOf(value: unknown): string {
 
 function fieldValue(fields: unknown, name: string): string {
   return fieldByNames(fields, [name]);
+}
+
+function recordIdOf(fields: unknown): string {
+  const direct = fieldByNames(fields, ['ID']).trim();
+  if (direct && direct !== '—') {
+    const fromDirect = uuidIn(direct) || direct;
+    if (fromDirect) {
+      return fromDirect;
+    }
+  }
+  return uuidIn(fieldByNames(fields, ['Отчёт', 'Отчет', 'Report']));
+}
+
+function uuidIn(value: string): string {
+  if (!value.trim()) {
+    return '';
+  }
+  const text = decodeUriBits(value);
+  const fromFilter = /report_id\s*:\s*eq\.?\s*:?\s*([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(
+    text,
+  );
+  if (fromFilter?.[1]) {
+    return fromFilter[1].toLowerCase();
+  }
+  const any = /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i.exec(text);
+  return any?.[1] ? any[1].toLowerCase() : '';
+}
+
+function decodeUriBits(value: string): string {
+  try {
+    return decodeURIComponent(value.replace(/\+/g, ' '));
+  } catch {
+    return value;
+  }
 }
 
 function fieldByNames(fields: unknown, names: string[]): string {

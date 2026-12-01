@@ -31,6 +31,7 @@
   const fixesChips = document.getElementById('fixes-chips');
   const fixesBar = document.getElementById('fixes-bar');
   const fixesThumb = document.getElementById('fixes-thumb');
+  const pageRefresh = document.getElementById('page-refresh');
   const pageBags = document.getElementById('page-bags');
   const pageFixes = document.getElementById('page-fixes');
   const filterErrors = document.getElementById('filter-errors');
@@ -535,6 +536,15 @@
   }
 
   function appendPillText(pill, chip) {
+    const recordId = String(chip.recordId || '').trim();
+    if (recordId) {
+      const badge = document.createElement('span');
+      badge.className = 'pill-id';
+      badge.setAttribute('role', 'button');
+      badge.textContent = 'ID';
+      badge.title = recordId;
+      pill.append(badge);
+    }
     const screen = String(chip.screen || '').trim();
     if (screen) {
       const badge = document.createElement('span');
@@ -759,8 +769,18 @@
       chevron.append(caretIcon());
       pill.append(chevron);
     }
-    if (openable || pill.querySelector('.pill-profile')) {
+    if (openable || pill.querySelector('.pill-profile, .pill-id')) {
       pill.addEventListener('click', (event) => {
+        if (event.target instanceof Element && event.target.closest('.pill-id')) {
+          event.preventDefault();
+          event.stopPropagation();
+          const value = String(chip.recordId || '').trim();
+          if (!value) {
+            return;
+          }
+          vscode.postMessage({ type: 'clipboardWrite', text: value });
+          return;
+        }
         if (event.target instanceof Element && event.target.closest('.pill-profile')) {
           event.preventDefault();
           event.stopPropagation();
@@ -1314,7 +1334,7 @@
       return;
     }
     pill.addEventListener('click', (event) => {
-      if (event.target instanceof Element && event.target.closest('.pill-profile, .bf-chat')) {
+      if (event.target instanceof Element && event.target.closest('.pill-profile, .pill-id, .bf-chat')) {
         return;
       }
       toggleThread(article, id);
@@ -1415,6 +1435,7 @@
       })
       .map((chip) => ({
         ...chip,
+        recordId: typeof chip.recordId === 'string' ? chip.recordId : '',
         profileName: typeof chip.profileName === 'string' ? chip.profileName : '',
         profileId: typeof chip.profileId === 'string' ? chip.profileId : '',
         profileUrl: typeof chip.profileUrl === 'string' ? chip.profileUrl : '',
@@ -1447,10 +1468,42 @@
     applying = false;
   }
 
-  function scrollToBottom() {
+  function tailPx(box) {
+    const raw = box && box.style ? box.style.getPropertyValue('--chips-tail').trim() : '';
+    if (raw.endsWith('px')) {
+      const value = parseFloat(raw);
+      if (Number.isFinite(value)) {
+        return value;
+      }
+    }
+    return Math.round(window.innerHeight / 2);
+  }
+
+  function contentEnd(scroller, box) {
+    if (!scroller) {
+      return 0;
+    }
+    return Math.max(0, scroller.scrollHeight - scroller.clientHeight - tailPx(box));
+  }
+
+  function followingLive(scroller, box) {
+    if (!scroller) {
+      return false;
+    }
+    return scroller.scrollTop >= contentEnd(scroller, box) - 48;
+  }
+
+  function pinLiveEnd(scroller, box) {
+    if (!scroller) {
+      return;
+    }
     applying = true;
-    list.scrollTop = list.scrollHeight;
+    scroller.scrollTop = contentEnd(scroller, box);
     applying = false;
+  }
+
+  function scrollToBottom() {
+    pinLiveEnd(list, chips);
     anchored = true;
   }
 
@@ -1461,7 +1514,9 @@
     loading = false;
     const incoming = takeChips(message.chips);
     if (message.mode === 'prepend' || message.mode === 'append' || message.mode === 'arrive') {
-      keepScroll(() => {
+      const atStart = message.mode === 'prepend' || (message.mode === 'arrive' && sortOldest);
+      const follow = !atStart && (message.mode === 'arrive' || followingLive(list, chips));
+      const paintIncoming = () => {
         clearSkeletons();
         const seen = new Set(
           Array.from(chips.querySelectorAll(CHANNEL_ITEM)).map((node) => node.dataset.id),
@@ -1472,7 +1527,6 @@
             fragment.appendChild(channelItem(chip));
           }
         });
-        const atStart = message.mode === 'prepend' || (message.mode === 'arrive' && sortOldest);
         if (atStart) {
           const anchor = chips.querySelector(CHANNEL_ITEM);
           if (anchor) {
@@ -1485,16 +1539,23 @@
         }
         ensureChannelLoad();
         applyToneFilter();
-      });
-      if (message.mode === 'arrive') {
+      };
+      if (message.mode === 'prepend') {
+        keepScroll(paintIncoming);
+      } else {
+        applying = true;
+        paintIncoming();
+        applying = false;
+      }
+      if (follow) {
+        scrollToBottom();
+      } else if (message.mode === 'arrive' && atStart) {
         incoming.forEach((chip) => {
           const node = channelNode(chip.id);
           if (node) {
             node.scrollIntoView({ block: 'nearest' });
           }
         });
-      } else if (message.mode === 'append' && anchored) {
-        scrollToBottom();
       }
     } else {
       anchored = false;
@@ -1576,7 +1637,7 @@
     const stick = anchored;
     chips.style.setProperty('--chips-tail', tail);
     if (stick) {
-      list.scrollTop = list.scrollHeight;
+      scrollToBottom();
     }
   }
 
@@ -1998,6 +2059,13 @@
     }
   }
 
+  pageRefresh.addEventListener('click', () => {
+    if (pageRefresh.disabled) {
+      return;
+    }
+    vscode.postMessage({ type: 'refreshPages' });
+  });
+
   pageBags.addEventListener('click', () => {
     selectPage('bags');
   });
@@ -2137,7 +2205,11 @@
 
   list.addEventListener('scroll', () => {
     updateBar();
-    if (applying || loading || !hasMore || !anchored) {
+    if (applying) {
+      return;
+    }
+    anchored = followingLive(list, chips);
+    if (loading || !hasMore) {
       return;
     }
     if (list.scrollHeight <= list.clientHeight) {
@@ -2181,7 +2253,7 @@
       return;
     }
     const incoming = takeChips(message.chips);
-    const stick = fixesList.scrollHeight - fixesList.scrollTop - fixesList.clientHeight < 48;
+    const follow = message.mode !== 'append' || followingLive(fixesList, fixesChips);
     if (message.mode === 'append') {
       const seen = new Set(
         Array.from(fixesChips.querySelectorAll(CHANNEL_ITEM)).map((node) => node.dataset.id),
@@ -2200,8 +2272,8 @@
       fixesChips.append(fragment);
     }
     layoutElbows(fixesChips);
-    if (message.mode !== 'append' || stick) {
-      fixesList.scrollTop = fixesList.scrollHeight;
+    if (follow) {
+      pinLiveEnd(fixesList, fixesChips);
     }
     updateFixesBar();
   }
@@ -2254,6 +2326,12 @@
     }
     if (message.type === 'status') {
       showStatus(typeof message.text === 'string' ? message.text : '', message.spin === true);
+      return;
+    }
+    if (message.type === 'refreshing') {
+      const busy = message.active === true;
+      pageRefresh.classList.toggle('is-busy', busy);
+      pageRefresh.disabled = busy;
       return;
     }
     if (message.type === 'chips') {

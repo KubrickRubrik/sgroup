@@ -321,6 +321,7 @@ button.pill {
   font-size: calc(13px * var(--bf-chip, 1) * var(--bf-scale, 1));
 }
 
+.pill-id,
 .pill-screen,
 .pill-profile {
   align-items: center;
@@ -335,6 +336,14 @@ button.pill {
   padding: 1px 7px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.pill-id {
+  background: #24302a;
+  border: 1px solid color-mix(in srgb, #8fbfa8 18%, #24302a);
+  color: #8fbfa8;
+  cursor: pointer;
+  flex: 0 0 auto;
 }
 
 .pill-screen {
@@ -660,7 +669,8 @@ button.pill {
 
 @media (prefers-reduced-motion: reduce) {
   .skel-bar,
-  #bf-talk-send.is-sending svg {
+  #bf-talk-send.is-sending svg,
+  #page-refresh.is-busy .scale-ico-refresh {
     animation: none;
   }
 }
@@ -1017,6 +1027,14 @@ button.pill {
   flex-wrap: wrap;
 }
 
+#page-refresh.is-busy {
+  pointer-events: none;
+}
+
+#page-refresh.is-busy .scale-ico-refresh {
+  animation: beta-spin 0.7s linear infinite;
+}
+
 .bf-pages,
 .bf-filters {
   align-items: center;
@@ -1136,6 +1154,11 @@ button.pill {
 .scale-ico-apply {
   -webkit-mask-image: url("icons/check-double-fill.svg");
   mask-image: url("icons/check-double-fill.svg");
+}
+
+.scale-ico-refresh {
+  -webkit-mask-image: url("icons/loop-left-fill.svg");
+  mask-image: url("icons/loop-left-fill.svg");
 }
 
 #sort-order[aria-pressed='true'] {
