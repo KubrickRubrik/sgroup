@@ -505,6 +505,8 @@ button.pill {
   overflow: hidden;
   padding: 0;
   text-align: left;
+  user-select: text;
+  -webkit-user-select: text;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -541,6 +543,62 @@ button.pill {
   display: flex;
   gap: 8px;
   min-width: 0;
+}
+
+.release-head {
+  flex-wrap: wrap;
+}
+
+.release-title {
+  color: var(--vscode-foreground);
+  font-size: calc(13px * var(--bf-chip, 1) * var(--bf-scale, 1));
+  font-weight: 600;
+  min-width: 0;
+}
+
+.release-reports {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.release-report {
+  align-items: center;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: 6px;
+  padding: 0;
+}
+
+.release-report-id,
+.release-report-nick {
+  align-items: center;
+  border-radius: 999px;
+  display: inline-flex;
+  font-size: calc(11px * var(--bf-chip, 1) * var(--bf-scale, 1));
+  line-height: 16px;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  padding: 1px 7px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.release-report-id {
+  background: #24302a;
+  border: 1px solid color-mix(in srgb, #8fbfa8 18%, #24302a);
+  color: #8fbfa8;
+}
+
+.release-report-nick {
+  background: #1a2840;
+  border: 1px solid color-mix(in srgb, #7eb0ea 18%, #1a2840);
+  color: #7eb0ea;
 }
 
 .talk.is-channel.has-thread .talk-main > .talk-head {

@@ -296,6 +296,9 @@
   }
 
   function channelItem(chip) {
+    if (chip.release) {
+      return releaseElement(chip);
+    }
     if (chip.tone === 'talk') {
       const row = replyElement(
         {
@@ -744,17 +747,115 @@
   }
 
   function clampButton(className, text) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.className = className;
-    button.textContent = text;
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
+    const node = document.createElement('div');
+    node.className = className;
+    node.textContent = text;
+    node.addEventListener('click', (event) => {
+      const selection = window.getSelection();
+      if (
+        selection &&
+        !selection.isCollapsed &&
+        selection.anchorNode &&
+        node.contains(selection.anchorNode)
+      ) {
+        return;
+      }
       event.stopPropagation();
-      button.classList.toggle('is-open');
+      node.classList.toggle('is-open');
       updateBar();
     });
-    return button;
+    return node;
+  }
+
+  function releaseElement(chip) {
+    const release = chip.release;
+    const row = document.createElement('div');
+    row.className = 'talk is-channel is-release';
+    row.dataset.id = chip.id;
+    row.dataset.tone = 'talk';
+    const day = dayKey(chip.timestamp);
+    if (day) {
+      row.dataset.day = day;
+    }
+    const main = document.createElement('div');
+    main.className = 'talk-main';
+    const head = document.createElement('div');
+    head.className = 'talk-head release-head';
+    const categories = Array.isArray(release.categories) ? release.categories : [];
+    categories.forEach((tone) => {
+      head.append(avatarNode('', tone));
+    });
+    const label = document.createElement('span');
+    label.className = 'release-title';
+    label.textContent = release.n >= 1 ? `Релизный фикс №${release.n}` : 'Релизный фикс';
+    head.append(label);
+    if (release.webhook && chip.avatar) {
+      head.append(avatarNode(chip.avatar, 'talk'));
+    }
+    const shownName = release.webhook && chip.name ? chip.name : release.ownerName;
+    if (shownName) {
+      const name = document.createElement('span');
+      name.className = 'talk-name';
+      name.textContent = shownName;
+      head.append(name);
+    }
+    main.append(head);
+    if (chip.text) {
+      main.append(clampButton('quote', chip.text));
+    }
+    const reports = Array.isArray(release.reports) ? release.reports : [];
+    if (reports.length > 0) {
+      main.append(releaseReports(reports));
+    }
+    const body = document.createElement('div');
+    body.className = 'body';
+    const stampText = formatStamp(chip.timestamp);
+    if (stampText) {
+      const stamp = document.createElement('div');
+      stamp.className = 'stamp';
+      stamp.textContent = stampText;
+      body.append(stamp);
+    }
+    body.append(main);
+    row.append(elbowNode(), body);
+    if (canOpen(chip)) {
+      bindTalkThread(row, chip.id);
+    }
+    return row;
+  }
+
+  function releaseReports(reports) {
+    const row = document.createElement('div');
+    row.className = 'release-reports';
+    reports.forEach((report) => {
+      const reportId = String(report.reportId || '').trim();
+      if (!reportId) {
+        return;
+      }
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'release-report';
+      const id = document.createElement('span');
+      id.className = 'release-report-id';
+      id.textContent = reportId;
+      id.title = reportId;
+      button.append(id);
+      const nickname = String(report.nickname || '').trim();
+      if (nickname) {
+        const nick = document.createElement('span');
+        nick.className = 'release-report-nick';
+        nick.textContent = nickname;
+        nick.title = nickname;
+        button.append(nick);
+      }
+      button.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        vscode.postMessage({ type: 'clipboardWrite', text: reportId });
+      });
+      row.append(button);
+    });
+    return row;
   }
 
   function reportElement(chip) {
@@ -1654,16 +1755,44 @@
           typeof chip.replyCount === 'number'
         );
       })
-      .map((chip) => ({
-        ...chip,
-        recordId: typeof chip.recordId === 'string' ? chip.recordId : '',
-        profileName: typeof chip.profileName === 'string' ? chip.profileName : '',
-        profileId: typeof chip.profileId === 'string' ? chip.profileId : '',
-        profileUrl: typeof chip.profileUrl === 'string' ? chip.profileUrl : '',
-        name: typeof chip.name === 'string' ? chip.name : '',
-        avatar: typeof chip.avatar === 'string' ? chip.avatar : '',
-        text: typeof chip.text === 'string' ? chip.text : '',
-      }));
+      .map((chip) => {
+        const release = takeRelease(chip.release);
+        return {
+          ...chip,
+          recordId: typeof chip.recordId === 'string' ? chip.recordId : '',
+          profileName: typeof chip.profileName === 'string' ? chip.profileName : '',
+          profileId: typeof chip.profileId === 'string' ? chip.profileId : '',
+          profileUrl: typeof chip.profileUrl === 'string' ? chip.profileUrl : '',
+          name: typeof chip.name === 'string' ? chip.name : '',
+          avatar: typeof chip.avatar === 'string' ? chip.avatar : '',
+          text: typeof chip.text === 'string' ? chip.text : '',
+          release,
+        };
+      });
+  }
+
+  function takeRelease(value) {
+    if (!value || typeof value !== 'object') {
+      return undefined;
+    }
+    const categories = Array.isArray(value.categories)
+      ? value.categories.filter((tone) => tone === 'error' || tone === 'idea' || tone === 'talk')
+      : [];
+    const reports = Array.isArray(value.reports)
+      ? value.reports
+          .filter((report) => report && typeof report.reportId === 'string' && report.reportId.trim())
+          .map((report) => ({
+            reportId: report.reportId.trim(),
+            nickname: typeof report.nickname === 'string' ? report.nickname.trim() : '',
+          }))
+      : [];
+    return {
+      n: Number.isInteger(value.n) && value.n >= 1 ? value.n : 0,
+      ownerName: typeof value.ownerName === 'string' ? value.ownerName : '',
+      categories,
+      reports,
+      webhook: value.webhook === true,
+    };
   }
 
   function takeReplies(raw) {

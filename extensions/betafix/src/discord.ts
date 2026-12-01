@@ -5,6 +5,26 @@ const THREAD_PAGE = 5;
 const USER_TYPES = new Set([0, 19, 20, 23]);
 const ERROR_TITLE = 'Ошибка в бете';
 const IDEA_TITLE = 'Предложение по бете';
+const RELEASE_TITLE = 'beta_release_fix';
+
+export interface ReleaseReport {
+  reportId: string;
+  nickname: string;
+}
+
+export interface ReleaseFix {
+  n: number;
+  ownerName: string;
+  categories: Array<'error' | 'idea' | 'talk'>;
+  reports: ReleaseReport[];
+  /** Discord message was sent by the face webhook and has an author name. */
+  webhook: boolean;
+}
+
+export interface DiscordEmbed {
+  title: string;
+  fields: { name: string; value: string }[];
+}
 
 export interface Chip {
   id: string;
@@ -23,6 +43,7 @@ export interface Chip {
   name: string;
   avatar: string;
   text: string;
+  release?: ReleaseFix;
 }
 
 export interface Reply {
@@ -105,6 +126,58 @@ export async function listThreadReplies(
   return { ok: true, page: { replies: shown.map(stripTime), hasMore } };
 }
 
+/** Newest release number already stored in the channel. 0 when the channel has none. */
+export async function latestReleaseNumber(token: string, channelId: string): Promise<number | undefined> {
+  let before = '';
+  for (;;) {
+    const page = await listMessages(token, channelId, before ? { before, limit: 100 } : { limit: 100 });
+    if (!page.ok) {
+      return undefined;
+    }
+    const chips = page.page.chips;
+    for (let index = chips.length - 1; index >= 0; index -= 1) {
+      const n = chips[index].release?.n ?? 0;
+      if (n >= 1) {
+        return n;
+      }
+    }
+    if (!page.page.hasMore || !page.page.oldestId || page.page.oldestId === before) {
+      return 0;
+    }
+    before = page.page.oldestId;
+  }
+}
+
+export function releaseEmbed(input: {
+  ownerId: number;
+  ownerName: string;
+  messageIds: string[];
+  categories: Array<'error' | 'idea' | 'talk'>;
+  reportIds: string[];
+  n: number;
+}): DiscordEmbed {
+  return {
+    title: RELEASE_TITLE,
+    fields: [
+      { name: 'Owner', value: JSON.stringify({ id: input.ownerId, nickname: input.ownerName }) },
+      { name: 'MessageID', value: JSON.stringify(input.messageIds) },
+      { name: 'category', value: JSON.stringify(input.categories) },
+      {
+        name: 'Report',
+        value: JSON.stringify(
+          input.reportIds.map((reportId) => ({
+            report_id: reportId,
+            user_id: '',
+            nickname: '',
+            alias: '',
+          })),
+        ),
+      },
+      { name: 'n', value: JSON.stringify(input.n) },
+    ],
+  };
+}
+
 export interface PostedMessage {
   id: string;
   channelId: string;
@@ -148,6 +221,7 @@ export async function postAsFace(
   face: DiscordFace,
   known: DiscordHook | undefined,
   threadId = '',
+  embed?: DiscordEmbed,
 ): Promise<{ ok: true; message: PostedMessage; hook: DiscordHook } | { ok: false; denied: boolean }> {
   const text = content.replace(/\r\n/g, '\n');
   const channel = snowflake(channelId);
@@ -159,13 +233,13 @@ export async function postAsFace(
   if (!resolved.hook) {
     return { ok: false, denied: resolved.denied };
   }
-  let body = await executeHook(resolved.hook, text, face, thread);
+  let body = await executeHook(resolved.hook, text, face, thread, embed);
   if (!body) {
     resolved = await resolveHook(token, channel, undefined);
     if (!resolved.hook) {
       return { ok: false, denied: resolved.denied };
     }
-    body = await executeHook(resolved.hook, text, face, thread);
+    body = await executeHook(resolved.hook, text, face, thread, embed);
   }
   if (!body) {
     return { ok: false, denied: false };
@@ -181,16 +255,23 @@ export async function postMessage(
   token: string,
   channelId: string,
   content: string,
+  embed?: DiscordEmbed,
 ): Promise<{ ok: true; message: PostedMessage } | { ok: false }> {
   const text = content.replace(/\r\n/g, '\n');
   if (!text.trim() || !snowflake(channelId)) {
     return { ok: false };
   }
+  const payload: { content: string; embeds?: { title: string; fields: DiscordEmbed['fields'] }[] } = {
+    content: text,
+  };
+  if (embed) {
+    payload.embeds = [{ title: embed.title, fields: embed.fields }];
+  }
   const body = await discordSend(
     token,
     'POST',
     `/channels/${encodeURIComponent(channelId)}/messages`,
-    { content: text },
+    payload,
   );
   if (!body) {
     return { ok: false };
@@ -428,11 +509,25 @@ async function executeHook(
   content: string,
   face: DiscordFace,
   threadId: string,
+  embed?: DiscordEmbed,
 ): Promise<Record<string, unknown> | undefined> {
   const params = new URLSearchParams();
   params.set('wait', 'true');
   if (threadId) {
     params.set('thread_id', threadId);
+  }
+  const payload: {
+    content: string;
+    username: string;
+    avatar_url: string;
+    embeds?: { title: string; fields: DiscordEmbed['fields'] }[];
+  } = {
+    content,
+    username: face.name,
+    avatar_url: face.avatar,
+  };
+  if (embed) {
+    payload.embeds = [{ title: embed.title, fields: embed.fields }];
   }
   try {
     const response = await fetch(
@@ -440,11 +535,7 @@ async function executeHook(
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          content,
-          username: face.name,
-          avatar_url: face.avatar,
-        }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(20_000),
       },
     );
@@ -472,7 +563,7 @@ function messageFrom(
   }
   const parsed = asChip(body);
   const chip = parsed ?? talkChip(id, face, textOf(body.content), textOf(body.timestamp));
-  if (chip.tone === 'talk') {
+  if (chip.tone === 'talk' && !chip.release) {
     chip.name = face.name;
     chip.avatar = face.avatar;
   }
@@ -566,16 +657,23 @@ function asChip(value: unknown): Chip | undefined {
   const row = value as {
     id?: unknown;
     timestamp?: unknown;
+    content?: unknown;
     embeds?: unknown;
     thread?: unknown;
+    webhook_id?: unknown;
+    author?: unknown;
   };
   if (typeof row.id !== 'string' || row.id.length === 0) {
     return undefined;
   }
+  const id = row.id;
   const embed = firstEmbed(row.embeds);
   const title = textOf(embed?.title);
   const thread = threadOf(row.thread);
   const timestamp = typeof row.timestamp === 'string' ? row.timestamp : '';
+  if (title === RELEASE_TITLE) {
+    return releaseChip({ ...row, id });
+  }
   if (title === ERROR_TITLE || title === IDEA_TITLE) {
     const profile = profileOf(embed);
     return {
@@ -619,6 +717,110 @@ function asChip(value: unknown): Chip | undefined {
     avatar: reply.avatar,
     text: reply.text,
   };
+}
+
+function releaseChip(row: {
+  id: string;
+  timestamp?: unknown;
+  content?: unknown;
+  embeds?: unknown;
+  thread?: unknown;
+  webhook_id?: unknown;
+  author?: unknown;
+}): Chip {
+  const fields = firstEmbed(row.embeds)?.fields;
+  const ownerName = ownerNameOf(parsedField(fields, 'Owner'));
+  const author = authorOf(row.author);
+  const faceName = author.name !== '—' ? author.name : '';
+  const webhook = Boolean(snowflake(row.webhook_id)) && faceName.length > 0;
+  const thread = threadOf(row.thread);
+  return {
+    id: row.id,
+    title: RELEASE_TITLE,
+    recordId: '',
+    screen: '',
+    profileName: '',
+    profileId: '',
+    profileUrl: '',
+    mail: '',
+    quote: '',
+    tone: 'talk',
+    threadId: thread.id,
+    replyCount: thread.replyCount,
+    timestamp: typeof row.timestamp === 'string' ? row.timestamp : '',
+    name: webhook ? faceName : ownerName,
+    avatar: webhook ? author.avatar : '',
+    text: typeof row.content === 'string' ? row.content : '',
+    release: {
+      n: releaseNumberOf(parsedField(fields, 'n')),
+      ownerName,
+      categories: categoriesOf(parsedField(fields, 'category')),
+      reports: releaseReportsOf(parsedField(fields, 'Report')),
+      webhook,
+    },
+  };
+}
+
+function parsedField(fields: unknown, name: string): unknown {
+  const raw = fieldByNames(fields, [name]);
+  if (!raw) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(raw) as unknown;
+  } catch {
+    return undefined;
+  }
+}
+
+function ownerNameOf(value: unknown): string {
+  if (typeof value !== 'object' || value === null) {
+    return '';
+  }
+  return textOf((value as { nickname?: unknown }).nickname);
+}
+
+function categoriesOf(value: unknown): Array<'error' | 'idea' | 'talk'> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const categories: Array<'error' | 'idea' | 'talk'> = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if ((item !== 'error' && item !== 'idea' && item !== 'talk') || seen.has(item)) {
+      continue;
+    }
+    seen.add(item);
+    categories.push(item);
+  }
+  return categories;
+}
+
+function releaseReportsOf(value: unknown): ReleaseReport[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const reports: ReleaseReport[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const row = item as { report_id?: unknown; nickname?: unknown };
+    const reportId = textOf(row.report_id);
+    if (!reportId) {
+      continue;
+    }
+    reports.push({ reportId, nickname: textOf(row.nickname) });
+  }
+  return reports;
+}
+
+function releaseNumberOf(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : 0;
+  if (!Number.isInteger(parsed) || parsed < 1) {
+    return 0;
+  }
+  return parsed;
 }
 
 function messageId(value: unknown): string {

@@ -19,6 +19,7 @@ import {
 import {
   channelGuildId,
   discordMessageRef,
+  latestReleaseNumber,
   listMessages,
   listThreadReplies,
   loadDiscordFace,
@@ -28,8 +29,10 @@ import {
   PAGE,
   postAsFace,
   postMessage,
+  releaseEmbed,
   startThread,
   type Chip,
+  type DiscordEmbed,
   type DiscordFace,
   type DiscordHook,
   type PostedMessage,
@@ -1319,7 +1322,7 @@ class BetaSession implements vscode.Disposable {
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
     const discordBody = face ? text : `${nick}\n${text}`;
     if (betaFix) {
-      await this.sendBetaFix(text, ids, nick, discordBody);
+      await this.sendBetaFix(text, ids, nick);
       return;
     }
     let failed = false;
@@ -1345,7 +1348,7 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
-  private async sendBetaFix(text: string, ids: string[], nick: string, discordBody: string): Promise<void> {
+  private async sendBetaFix(text: string, ids: string[], nick: string): Promise<void> {
     const reportIds = this.reportIds(ids);
     if (!reportIds) {
       this.post({ type: 'sendResult', accepted: false, notice: NO_REPORT_ID });
@@ -1361,10 +1364,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'sendResult', accepted: false, notice: SEND_ERROR });
       return;
     }
-    const delivered =
-      ids.length === 0
-        ? await this.postToChannel(discordBody)
-        : await this.deliverBetaFix(ids, nick, discordBody);
+    const delivered = await this.publishRelease(text, ids, nick, reportIds);
     if (this.disposed) {
       return;
     }
@@ -1373,6 +1373,56 @@ class BetaSession implements vscode.Disposable {
       accepted: true,
       notice: delivered ? undefined : DISCORD_PARTIAL,
     });
+  }
+
+  private async publishRelease(text: string, ids: string[], nick: string, reportIds: string[]): Promise<boolean> {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    const fixChannel = project?.id_channel_fix || this.fixChannelId;
+    if (!session || !fixChannel) {
+      return false;
+    }
+    const current = await latestReleaseNumber(this.token, fixChannel);
+    if (current === undefined) {
+      return false;
+    }
+    const embed = releaseEmbed({
+      ownerId: session.admin.id_profile,
+      ownerName: session.admin.nickname.trim(),
+      messageIds: ids,
+      categories: this.releaseCategories(ids),
+      reportIds,
+      n: current + 1,
+    });
+    const posted = await this.deliver(fixChannel, text, '', embed);
+    if (!posted) {
+      return false;
+    }
+    this.rememberGuild(posted.guildId);
+    const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
+    const link = messageUrl(guild, posted.channelId, posted.id);
+    if (!link) {
+      return false;
+    }
+    const notice = `beta_fix\nсообщен [релизный фикс](${link})\nОтветил: ${nick}`;
+    if (ids.length === 0) {
+      return this.postToChannel(notice);
+    }
+    return this.postPlainThreads(ids, notice);
+  }
+
+  private releaseCategories(ids: string[]): Array<'error' | 'idea' | 'talk'> {
+    const categories: Array<'error' | 'idea' | 'talk'> = [];
+    const seen = new Set<string>();
+    for (const id of ids) {
+      const tone = this.chips.find((chip) => chip.id === id)?.tone;
+      if ((tone !== 'error' && tone !== 'idea' && tone !== 'talk') || seen.has(tone)) {
+        continue;
+      }
+      seen.add(tone);
+      categories.push(tone);
+    }
+    return categories;
   }
 
   private reportIds(ids: string[]): string[] | undefined {
@@ -1432,41 +1482,6 @@ class BetaSession implements vscode.Disposable {
       }
     }
     for (const id of posted) {
-      if (!(await this.refreshThread(id))) {
-        ok = false;
-      }
-    }
-    return ok;
-  }
-
-  private async deliverBetaFix(ids: string[], nick: string, discordBody: string): Promise<boolean> {
-    const session = this.session;
-    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
-    const fixChannel = project?.id_channel_fix || this.fixChannelId;
-    if (!fixChannel) {
-      return false;
-    }
-    const posted = await this.deliver(fixChannel, discordBody);
-    if (!posted) {
-      return false;
-    }
-    this.rememberGuild(posted.guildId);
-    const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
-    const link = messageUrl(guild, posted.channelId, posted.id);
-    if (!link) {
-      return false;
-    }
-    const body = `beta_fix\nсообщен [релизный фикс](${link})\nОтветил: ${nick}`;
-    const postedIds: string[] = [];
-    let ok = true;
-    for (const id of ids) {
-      if (await this.postIntoThread(id, body)) {
-        postedIds.push(id);
-      } else {
-        ok = false;
-      }
-    }
-    for (const id of postedIds) {
       if (!(await this.refreshThread(id))) {
         ok = false;
       }
@@ -1570,10 +1585,15 @@ class BetaSession implements vscode.Disposable {
     return face;
   }
 
-  private async deliver(channelId: string, content: string, threadId = ''): Promise<PostedMessage | undefined> {
+  private async deliver(
+    channelId: string,
+    content: string,
+    threadId = '',
+    embed?: DiscordEmbed,
+  ): Promise<PostedMessage | undefined> {
     const discordId = this.session?.admin.id_discord_profile ?? '';
     if (!discordId) {
-      const posted = await postMessage(this.token, threadId || channelId, content);
+      const posted = await postMessage(this.token, threadId || channelId, content, embed);
       return posted.ok ? posted.message : undefined;
     }
     const face = await this.ensureFace();
@@ -1581,7 +1601,7 @@ class BetaSession implements vscode.Disposable {
       this.deliveryNotice = DISCORD_PROFILE;
       return undefined;
     }
-    const posted = await postAsFace(this.token, channelId, content, face, this.hooks[channelId], threadId);
+    const posted = await postAsFace(this.token, channelId, content, face, this.hooks[channelId], threadId, embed);
     if (!posted.ok) {
       if (posted.denied) {
         this.deliveryNotice = WEBHOOK_DENIED;
@@ -1597,7 +1617,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private paintChip(chip: Chip): Chip {
-    if (chip.tone !== 'talk' || chip.avatar) {
+    if (chip.release || chip.tone !== 'talk' || chip.avatar) {
       return chip;
     }
     const avatar = this.cachedAvatar(chip.name);
