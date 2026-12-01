@@ -1355,7 +1355,9 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
-    if (!saved) {
+    if (!saved.ok) {
+      console.error(`BetaFix: ${SEND_ERROR}. ${saved.detail}`);
+      void vscode.window.showErrorMessage(`BetaFix: ${SEND_ERROR}. ${saved.detail}`);
       this.post({ type: 'sendResult', accepted: false, notice: SEND_ERROR });
       return;
     }
@@ -1389,20 +1391,23 @@ class BetaSession implements vscode.Disposable {
     return reports;
   }
 
-  private async saveBetaFix(text: string, ids: string[], reportIds: string[]): Promise<boolean> {
+  private async saveBetaFix(
+    text: string,
+    ids: string[],
+    reportIds: string[],
+  ): Promise<{ ok: true } | { ok: false; detail: string }> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     if (!session || !project) {
-      return false;
+      return { ok: false, detail: 'нет проекта в сессии' };
     }
-    const inserted = await insertBetaFix(this.key, {
+    return insertBetaFix(this.key, {
       text,
       id_profile: session.admin.id_profile,
       id_project: project.id_project,
       reply_to_id_message: ids,
       reportIds,
     });
-    return inserted.ok;
   }
 
   private async postToChannel(content: string): Promise<boolean> {

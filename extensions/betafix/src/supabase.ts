@@ -49,7 +49,7 @@ export type AdminListResult =
 
 type RequestResult =
   | { ok: true; body: unknown }
-  | { ok: false; status: number };
+  | { ok: false; status: number; detail: string };
 
 export async function loadSession(apiKey: string, adminHash: string): Promise<SessionResult> {
   if (!apiKey || /[\r\n]/.test(apiKey) || !/^[a-f0-9]{64}$/.test(adminHash)) {
@@ -193,28 +193,25 @@ export async function createAdminProfile(
 export async function insertBetaFix(
   key: string,
   row: BetaFixInsert,
-): Promise<{ ok: true } | { ok: false }> {
+): Promise<{ ok: true } | { ok: false; detail: string }> {
   if (!key || /[\r\n]/.test(key) || !row.text.trim()) {
-    return { ok: false };
+    return { ok: false, detail: 'пустой ключ или текст' };
   }
   const ids = row.reply_to_id_message.filter((id) => /^\d{5,}$/.test(id));
-  const payload: {
-    text: string;
-    id_profile: number;
-    id_project: number;
-    reply_to_id_message: string[];
-    beta_feedback_fixes_links?: { report_id: string }[];
-  } = {
-    text: row.text,
-    id_profile: row.id_profile,
-    id_project: row.id_project,
-    reply_to_id_message: ids,
-  };
-  if (row.reportIds.length > 0) {
-    payload.beta_feedback_fixes_links = row.reportIds.map((reportId) => ({ report_id: reportId }));
+  const result = await write(key, '/rpc/insert_beta_fix', {
+    p_text: row.text,
+    p_id_profile: row.id_profile,
+    p_id_project: row.id_project,
+    p_reply_to_id_message: ids,
+    p_report_ids: row.reportIds,
+  });
+  if (result.ok) {
+    return { ok: true };
   }
-  const result = await write(key, '/beta_feedback_fixes', payload);
-  return result.ok ? { ok: true } : { ok: false };
+  return {
+    ok: false,
+    detail: `HTTP ${result.status}, связей ${row.reportIds.length}: ${result.detail}`,
+  };
 }
 
 function failureReason(status: number): 'rejected' | 'unavailable' {
@@ -232,8 +229,8 @@ async function request(key: string, pathAndQuery: string): Promise<RequestResult
       signal: AbortSignal.timeout(20_000),
     });
     return await readBody(response);
-  } catch {
-    return { ok: false, status: 0 };
+  } catch (error) {
+    return { ok: false, status: 0, detail: errorText(error) };
   }
 }
 
@@ -252,8 +249,8 @@ async function write(key: string, path: string, payload: unknown): Promise<Reque
       signal: AbortSignal.timeout(20_000),
     });
     return await readBody(response);
-  } catch {
-    return { ok: false, status: 0 };
+  } catch (error) {
+    return { ok: false, status: 0, detail: errorText(error) };
   }
 }
 
@@ -279,7 +276,7 @@ async function removeAdmin(key: string, id: number): Promise<boolean> {
 async function readBody(response: Response): Promise<RequestResult> {
   const text = await response.text();
   if (!response.ok) {
-    return { ok: false, status: response.status };
+    return { ok: false, status: response.status, detail: errorDetail(text) };
   }
   if (!text) {
     return { ok: true, body: [] };
@@ -287,8 +284,35 @@ async function readBody(response: Response): Promise<RequestResult> {
   try {
     return { ok: true, body: JSON.parse(preserveBigInts(text)) as unknown };
   } catch {
-    return { ok: false, status: response.status };
+    return { ok: false, status: response.status, detail: 'ответ не JSON' };
   }
+}
+
+function errorDetail(text: string): string {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return 'пустой ответ';
+  }
+  try {
+    const row = asRecord(JSON.parse(trimmed) as unknown);
+    if (!row) {
+      return clip(trimmed);
+    }
+    const parts = [row.code, row.message, row.details, row.hint]
+      .filter((part): part is string => typeof part === 'string' && part.trim() !== '')
+      .map((part) => part.trim());
+    return parts.length > 0 ? clip(parts.join(' — ')) : clip(trimmed);
+  } catch {
+    return clip(trimmed);
+  }
+}
+
+function errorText(error: unknown): string {
+  return clip(error instanceof Error ? error.message : 'сеть');
+}
+
+function clip(text: string): string {
+  return text.length > 500 ? `${text.slice(0, 500)}…` : text;
 }
 
 /** Snowflakes wider than 15 digits stay strings so JSON.parse does not round them. */
