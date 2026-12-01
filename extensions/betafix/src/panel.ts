@@ -326,8 +326,9 @@ class BetaSession implements vscode.Disposable {
       }
       try {
         await vscode.env.clipboard.writeText(text);
+        void this.panel.webview.postMessage({ type: 'copied', ok: true });
       } catch {
-        // Clipboard may be unavailable in some hosts.
+        void this.panel.webview.postMessage({ type: 'copied', ok: false });
       }
       return;
     }

@@ -288,7 +288,7 @@
     chips.querySelectorAll('.talk').forEach((row) => {
       row.hidden = !showMessages && !row.classList.contains('is-fix');
     });
-    layoutElbows(chips);
+    syncDayMarks(chips);
     updateBar();
   }
 
@@ -300,6 +300,7 @@
           name: chip.name,
           avatar: chip.avatar,
           text: chip.text,
+          timestamp: chip.timestamp,
         },
         true,
       );
@@ -632,7 +633,11 @@
       const gapped = index > 0;
       node.classList.toggle('has-gap', gapped);
       const hasStamp = !!node.querySelector(':scope > .body > .stamp');
-      const half = node.classList.contains('report') || node.classList.contains('is-fix') ? 18 : 11;
+      const half = node.classList.contains('is-day')
+        ? 11
+        : node.classList.contains('report') || node.classList.contains('is-fix')
+          ? 18
+          : 11;
       const mid = (gapped ? ROW_GAP : 0) + (hasStamp ? STAMP_BLOCK + BODY_GAP : 0) + half;
       const radius = Math.min(8, Math.max(2, mid - 1));
       const turnY = mid - radius;
@@ -754,6 +759,10 @@
     article.className = 'report is-' + (chip.tone === 'idea' ? 'idea' : 'error');
     article.dataset.id = chip.id;
     article.dataset.tone = chip.tone === 'idea' ? 'idea' : 'error';
+    const day = dayKey(chip.timestamp);
+    if (day) {
+      article.dataset.day = day;
+    }
     article.hidden = chip.tone === 'idea' ? !showIdeas : !showErrors;
     const pill = document.createElement(canOpen(chip) ? 'button' : 'div');
     pill.className = 'pill';
@@ -907,6 +916,10 @@
     row.dataset.id = reply.id;
     if (channel) {
       row.dataset.tone = 'talk';
+      const day = dayKey(reply.timestamp);
+      if (day) {
+        row.dataset.day = day;
+      }
     }
     const main = document.createElement('div');
     main.className = 'talk-main';
@@ -919,22 +932,35 @@
         line.append(chatButton(reply.id, 'talk'));
       }
       main.append(line);
-      row.append(elbowNode(), main);
-      return row;
+    } else {
+      const head = document.createElement('div');
+      head.className = 'talk-head';
+      head.append(avatarNode(reply.avatar));
+      const name = document.createElement('span');
+      name.className = 'talk-name';
+      name.textContent = reply.name;
+      head.append(name);
+      if (channel) {
+        head.append(chatButton(reply.id, 'talk'));
+      }
+      main.append(head);
+      if (reply.text) {
+        main.append(clampButton('talk-text', reply.text));
+      }
     }
-    const head = document.createElement('div');
-    head.className = 'talk-head';
-    head.append(avatarNode(reply.avatar));
-    const name = document.createElement('span');
-    name.className = 'talk-name';
-    name.textContent = reply.name;
-    head.append(name);
     if (channel) {
-      head.append(chatButton(reply.id, 'talk'));
-    }
-    main.append(head);
-    if (reply.text) {
-      main.append(clampButton('talk-text', reply.text));
+      const body = document.createElement('div');
+      body.className = 'body';
+      const stampText = formatStamp(reply.timestamp);
+      if (stampText) {
+        const stamp = document.createElement('div');
+        stamp.className = 'stamp';
+        stamp.textContent = stampText;
+        body.append(stamp);
+      }
+      body.append(main);
+      row.append(elbowNode(), body);
+      return row;
     }
     row.append(elbowNode(), main);
     return row;
@@ -1252,7 +1278,7 @@
       row.classList.add('has-thread');
       return;
     }
-    const head = row.querySelector(':scope > .talk-main > .talk-head');
+    const head = row.querySelector('.talk-main > .talk-head');
     if (!head) {
       return;
     }
@@ -1276,7 +1302,7 @@
 
   function paintThread(article, message) {
     if (article.classList.contains('talk')) {
-      const main = article.querySelector(':scope > .talk-main');
+      const main = article.querySelector('.talk-main');
       if (!main) {
         return;
       }
@@ -1405,6 +1431,62 @@
       ':' +
       pad(date.getMinutes())
     );
+  }
+
+  function dayKey(iso) {
+    if (typeof iso !== 'string' || !iso) {
+      return '';
+    }
+    const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) {
+      return '';
+    }
+    const pad = (value) => String(value).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate());
+  }
+
+  function formatDayChip(key) {
+    const parts = String(key || '').split('-');
+    if (parts.length !== 3) {
+      return '';
+    }
+    const year = parts[0];
+    const month = parts[1];
+    const day = parts[2];
+    if (!year || !month || !day) {
+      return '';
+    }
+    return '(' + day + '.' + month + '.' + String(year).slice(-2) + ')';
+  }
+
+  function dayMarkNode(day) {
+    const label = formatDayChip(day);
+    const node = document.createElement('div');
+    node.className = 'node is-day';
+    node.dataset.day = day;
+    node.append(elbowNode());
+    const chip = document.createElement('div');
+    chip.className = 'day-chip';
+    chip.textContent = label || day;
+    node.append(chip);
+    return node;
+  }
+
+  function syncDayMarks(box) {
+    if (!box) {
+      return;
+    }
+    box.querySelectorAll(':scope > .node.is-day').forEach((node) => node.remove());
+    const items = Array.from(box.querySelectorAll(CHANNEL_ITEM)).filter((node) => !node.hidden);
+    for (let index = 1; index < items.length; index += 1) {
+      const prev = items[index - 1].dataset.day || '';
+      const next = items[index].dataset.day || '';
+      if (!prev || !next || prev === next) {
+        continue;
+      }
+      box.insertBefore(dayMarkNode(next), items[index]);
+    }
+    layoutElbows(box);
   }
 
   function takeChips(raw) {
@@ -2271,7 +2353,7 @@
       incoming.forEach((chip) => fragment.appendChild(channelItem(chip)));
       fixesChips.append(fragment);
     }
-    layoutElbows(fixesChips);
+    syncDayMarks(fixesChips);
     if (follow) {
       pinLiveEnd(fixesList, fixesChips);
     }
@@ -2344,6 +2426,13 @@
     }
     if (message.type === 'thread' && typeof message.id === 'string') {
       showThread(message);
+      return;
+    }
+    if (message.type === 'copied') {
+      showNotice(
+        message.ok === true ? 'ID Report скопирован' : 'Не удалось скопировать ID Report',
+        message.ok === true ? 'info' : 'error',
+      );
       return;
     }
     if (message.type === 'sendResult') {

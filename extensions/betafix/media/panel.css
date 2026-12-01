@@ -543,8 +543,28 @@ button.pill {
   min-width: 0;
 }
 
-.talk.is-channel.has-thread > .talk-main > .talk-head {
+.talk.is-channel.has-thread .talk-main > .talk-head {
   cursor: pointer;
+}
+
+.node.is-day {
+  --thread: #8b9396;
+}
+
+.day-chip {
+  align-items: center;
+  background: color-mix(in srgb, var(--vscode-descriptionForeground) 10%, #16181d);
+  border: 1px solid color-mix(in srgb, var(--vscode-descriptionForeground) 24%, transparent);
+  border-radius: 999px;
+  color: var(--vscode-descriptionForeground);
+  display: inline-flex;
+  flex: 0 0 auto;
+  font-size: calc(11px * var(--bf-chip, 1) * var(--bf-scale, 1));
+  line-height: 16px;
+  min-height: 22px;
+  opacity: 0.9;
+  padding: 2px 10px;
+  width: fit-content;
 }
 
 .talk-name {
