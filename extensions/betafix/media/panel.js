@@ -259,6 +259,7 @@
     showIdeas = draftIdeas;
     showMessages = draftMessages;
     paintToneFilters();
+    applyReleaseFilter();
     vscode.postMessage({
       type: 'applyFilters',
       showErrors: showErrors,
@@ -295,6 +296,32 @@
     updateBar();
   }
 
+  // Release stays visible when category contains any enabled tone.
+  // error+idea is shown with only Ошибки on, because error is in the list.
+  function releaseShown(node) {
+    const tones = String(node.dataset.tones || '')
+      .split(',')
+      .filter((tone) => tone === 'error' || tone === 'idea');
+    if (tones.includes('error') && showErrors) {
+      return true;
+    }
+    if (tones.includes('idea') && showIdeas) {
+      return true;
+    }
+    return tones.length === 0;
+  }
+
+  function applyReleaseFilter() {
+    if (!fixesChips) {
+      return;
+    }
+    fixesChips.querySelectorAll(':scope > .talk.is-release').forEach((row) => {
+      row.hidden = !releaseShown(row);
+    });
+    syncDayMarks(fixesChips);
+    updateFixesBar();
+  }
+
   function channelItem(chip) {
     if (chip.release) {
       return releaseElement(chip);
@@ -329,6 +356,7 @@
       return;
     }
     const onFixes = page === 'fixes';
+    filterMessages.hidden = onFixes;
     fixesView.hidden = !onFixes;
     if (onFixes) {
       status.hidden = true;
@@ -861,6 +889,7 @@
     if (tones.length > 0) {
       row.dataset.tones = tones.join(',');
     }
+    row.hidden = !releaseShown(row);
     categories.forEach((tone) => {
       head.append(avatarNode('', tone));
     });
@@ -916,7 +945,7 @@
       button.className = 'release-report';
       const id = document.createElement('span');
       id.className = 'release-report-id';
-      id.textContent = reportId.slice(-4);
+      id.textContent = 'ID-' + reportId.slice(-4);
       id.title = reportId;
       button.append(id);
       const nickname = String(report.nickname || '').trim();
@@ -2324,6 +2353,7 @@
     applyLocks();
     closeMenus();
     paintChrome();
+    applyReleaseFilter();
     syncCollapse();
   }
 
