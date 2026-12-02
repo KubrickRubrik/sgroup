@@ -18,6 +18,8 @@ import {
 } from './config';
 import {
   channelGuildId,
+  clearRecentMessages,
+  copyRecentMessages,
   discordMessageRef,
   latestReleaseNumber,
   listMessages,
@@ -32,6 +34,8 @@ import {
   releaseEmbed,
   startThread,
   type Chip,
+  type ClearReport,
+  type CopyReport,
   type DiscordEmbed,
   type DiscordFace,
   type DiscordHook,
@@ -64,6 +68,7 @@ const CREATE_FAILED = 'Не удалось создать профиль';
 const CREATE_ORPHAN = 'Профиль остался в таблице без связи с проектом 1';
 const PROFILE_ERROR = 'Не удалось обновить профиль';
 const NO_PROJECTS = 'Нет доступных проектов';
+const NO_DATA = 'Нет данных для загрузки';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
 const SEND_ERROR = 'Не всё записалось';
 const SEND_REFUSED = 'Не удалось отправить';
@@ -99,7 +104,7 @@ type ViewMessage =
   | { type: 'auth'; error?: string; busy?: boolean; key?: string }
   | { type: 'status'; text: string; spin?: boolean }
   | { type: 'chips'; chips: Chip[]; mode: 'replace' | 'prepend' | 'append' | 'arrive'; hasMore: boolean }
-  | { type: 'fixChips'; chips: Chip[]; mode: 'replace' | 'append'; hasMore: boolean }
+  | { type: 'fixChips'; chips: Chip[]; mode: 'replace' | 'append'; hasMore: boolean; notice?: string }
   | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean; force?: boolean }
   | { type: 'threadIdle'; id: string }
   | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
@@ -165,6 +170,8 @@ class BetaSession implements vscode.Disposable {
   private guildId = '';
   private token = '';
   private key = '';
+  /** SHA-256 of the publishable key and password. Sent only to insert-beta-fix. */
+  private adminHash = '';
   /** Publishable key already known on this machine. A different login key must not reuse its project. */
   private rememberedKey = '';
   private session?: ReadySession;
@@ -415,7 +422,7 @@ class BetaSession implements vscode.Disposable {
         }
         return;
       }
-      await this.enter(publishable, session);
+      await this.enter(publishable, session, seal);
     } finally {
       this.busy = false;
     }
@@ -446,13 +453,13 @@ class BetaSession implements vscode.Disposable {
         }
         return;
       }
-      await this.enter(publishable, session);
+      await this.enter(publishable, session, seal);
     } finally {
       this.busy = false;
     }
   }
 
-  private async enter(publishable: string, session: ReadySession): Promise<void> {
+  private async enter(publishable: string, session: ReadySession, adminHash: string): Promise<void> {
     const stored = await readConfig(this.folder);
     if (this.disposed) {
       return;
@@ -463,6 +470,7 @@ class BetaSession implements vscode.Disposable {
     }
     const legacy = this.rememberedKey === publishable ? (stored?.activeProjectId ?? null) : null;
     this.key = publishable;
+    this.adminHash = adminHash;
     this.rememberedKey = publishable;
     this.session = session;
     this.prefs = prefsFor(this.profiles, session.admin.id_profile, legacy);
@@ -479,6 +487,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async forgetSeal(): Promise<void> {
+    this.adminHash = '';
     try {
       await this.secrets.delete(ADMIN_SEAL);
     } catch {
@@ -513,14 +522,16 @@ class BetaSession implements vscode.Disposable {
         this.post({ type: 'profileKey', error: WRONG_PASSWORD });
         return;
       }
+      const seal = adminSeal(this.key, pass);
       try {
-        await this.secrets.store(ADMIN_SEAL, adminSeal(this.key, pass));
+        await this.secrets.store(ADMIN_SEAL, seal);
       } catch {
         if (!this.disposed) {
           this.post({ type: 'profileKey', error: PROFILE_ERROR });
         }
         return;
       }
+      this.adminHash = seal;
       this.session = session;
       this.prefs = prefsFor(this.profiles, idProfile, null);
       await this.refreshAdmins();
@@ -587,9 +598,55 @@ class BetaSession implements vscode.Disposable {
 
   private openSeal(): void {
     if (!this.seal) {
-      this.seal = new BetaSeal(this.extensionUri);
+      this.seal = new BetaSeal(this.extensionUri, {
+        copyMessages: (from, to) => this.copyDiscordMessages(from, to),
+        clearMessages: (channel) => this.clearDiscordMessages(channel),
+      });
     }
     this.seal.open(this.key);
+    this.seal.setProjectReady(this.token !== '');
+  }
+
+  private async copyDiscordMessages(from: string, to: string): Promise<string> {
+    const source = from.trim();
+    const target = to.trim();
+    if (!/^\d{5,}$/.test(source) || !/^\d{5,}$/.test(target)) {
+      return 'Нужен id канала Discord.';
+    }
+    if (source === target) {
+      return 'Нужны два разных канала.';
+    }
+    if (!this.token) {
+      return 'Проект не выбран.';
+    }
+    const answer = await vscode.window.showInformationMessage('Вы уверены?', { modal: true }, 'Да');
+    if (answer !== 'Да' || this.disposed) {
+      return '';
+    }
+    if (!this.token) {
+      return 'Проект не выбран.';
+    }
+    const report = await copyRecentMessages(this.token, source, target);
+    return this.disposed ? '' : formatCopyReport(report);
+  }
+
+  private async clearDiscordMessages(channel: string): Promise<string> {
+    const id = channel.trim();
+    if (!/^\d{5,}$/.test(id)) {
+      return 'Нужен id канала Discord.';
+    }
+    if (!this.token) {
+      return 'Проект не выбран.';
+    }
+    const answer = await vscode.window.showInformationMessage('Вы уверены?', { modal: true }, 'Да');
+    if (answer !== 'Да' || this.disposed) {
+      return '';
+    }
+    if (!this.token) {
+      return 'Проект не выбран.';
+    }
+    const report = await clearRecentMessages(this.token, id);
+    return this.disposed ? '' : formatClearReport(report);
   }
 
   private async selectProject(id: number | null): Promise<void> {
@@ -753,7 +810,7 @@ class BetaSession implements vscode.Disposable {
     if (!this.session) {
       return;
     }
-    const listed = await listActiveAdmins(this.key);
+    const listed = await listActiveAdmins(this.key, this.adminHash);
     const rows = listed.ok ? [...listed.admins] : [];
     const admin = this.session.admin;
     if (!rows.some((row) => row.id_profile === admin.id_profile)) {
@@ -789,6 +846,7 @@ class BetaSession implements vscode.Disposable {
     this.fixChannelId = project.id_channel_fix;
     this.guildId = '';
     this.token = project.token;
+    this.seal?.setProjectReady(true);
     this.resetFixes();
     this.postFix([], 'replace', false);
     await this.ensureFace();
@@ -806,16 +864,19 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (!page.ok) {
-      this.clearChannel();
-      this.post({ type: 'status', text: DISCORD_ERROR });
-      return;
+      this.post({ type: 'status', text: dataError(page.detail) });
+    } else {
+      this.threads.clear();
+      this.opening.clear();
+      this.loadingReplies.clear();
+      this.chips = page.chips;
+      this.hasMore = page.hasMore;
+      if (page.chips.length === 0) {
+        this.post({ type: 'status', text: NO_DATA });
+      } else {
+        this.post({ type: 'chips', chips: this.chips, mode: 'replace', hasMore: page.hasMore });
+      }
     }
-    this.threads.clear();
-    this.opening.clear();
-    this.loadingReplies.clear();
-    this.chips = page.chips;
-    this.hasMore = page.hasMore;
-    this.post({ type: 'chips', chips: this.chips, mode: 'replace', hasMore: page.hasMore });
     await this.loadFixes(generation);
     if (this.disposed || generation !== this.pollGeneration) {
       return;
@@ -835,21 +896,25 @@ class BetaSession implements vscode.Disposable {
     }
     if (!page.ok) {
       this.resetFixes();
-      this.postFix([], 'replace', false);
+      this.postFix([], 'replace', false, dataError(page.detail));
       return;
     }
     this.fixChips = page.chips;
     this.fixNewest = page.newest;
+    if (page.chips.length === 0) {
+      this.postFix([], 'replace', page.hasMore, NO_DATA);
+      return;
+    }
     this.postFix(page.chips, 'replace', page.hasMore);
   }
 
   private async pullChannel(
     channelId: string,
     cursor?: { before?: string; after?: string },
-  ): Promise<{ ok: true; chips: Chip[]; hasMore: boolean; newest: string } | { ok: false }> {
+  ): Promise<{ ok: true; chips: Chip[]; hasMore: boolean; newest: string } | { ok: false; detail: string }> {
     const page = await listMessages(this.token, channelId, cursor);
     if (!page.ok) {
-      return { ok: false };
+      return { ok: false, detail: page.detail };
     }
     return {
       ok: true,
@@ -883,8 +948,7 @@ class BetaSession implements vscode.Disposable {
     }
     this.post({ type: 'refreshing', active: true });
     try {
-      await this.queueBags();
-      await this.queueFixes();
+      await this.reloadChannel();
     } finally {
       if (!this.disposed) {
         this.post({ type: 'refreshing', active: false });
@@ -1040,10 +1104,10 @@ class BetaSession implements vscode.Disposable {
     this.fixView = undefined;
   }
 
-  private postFix(chips: Chip[], mode: 'replace' | 'append', hasMore: boolean): void {
+  private postFix(chips: Chip[], mode: 'replace' | 'append', hasMore: boolean, notice = ''): void {
     this.fixHasMore = hasMore;
-    this.fixView = { type: 'fixChips', chips: this.fixChips, mode: 'replace', hasMore };
-    this.post({ type: 'fixChips', chips, mode, hasMore });
+    this.fixView = { type: 'fixChips', chips: this.fixChips, mode: 'replace', hasMore, notice };
+    this.post({ type: 'fixChips', chips, mode, hasMore, notice });
   }
 
   private async toggleSort(): Promise<void> {
@@ -1084,7 +1148,7 @@ class BetaSession implements vscode.Disposable {
   private async pullVisible(
     start?: { before?: string; after?: string },
     seen?: Set<string>,
-  ): Promise<{ ok: true; chips: Chip[]; hasMore: boolean } | { ok: false }> {
+  ): Promise<{ ok: true; chips: Chip[]; hasMore: boolean } | { ok: false; detail: string }> {
     const known = seen ?? new Set<string>();
     const collected: Chip[] = [];
     let cursor = start;
@@ -1094,7 +1158,7 @@ class BetaSession implements vscode.Disposable {
     for (let i = 0; i < 8; i++) {
       const page = await listMessages(this.token, this.channelId, cursor);
       if (!page.ok) {
-        return { ok: false };
+        return { ok: false, detail: page.detail };
       }
       hasMore = page.page.hasMore;
       if (!oldest) {
@@ -1448,10 +1512,10 @@ class BetaSession implements vscode.Disposable {
   ): Promise<{ ok: true } | { ok: false; detail: string }> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
-    if (!session || !project) {
-      return { ok: false, detail: 'нет проекта в сессии' };
+    if (!session || !project || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      return { ok: false, detail: 'нет проекта или хеша в сессии' };
     }
-    return insertBetaFix(this.key, {
+    return insertBetaFix(this.key, this.adminHash, {
       text,
       id_profile: session.admin.id_profile,
       id_project: project.id_project,
@@ -1663,6 +1727,7 @@ class BetaSession implements vscode.Disposable {
     this.fixChannelId = '';
     this.guildId = '';
     this.token = '';
+    this.seal?.setProjectReady(false);
     this.chips = [];
     this.threads.clear();
     this.opening.clear();
@@ -1789,7 +1854,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     </div>
     <div class="auth-tabs" role="tablist">
       <button type="button" class="auth-tab" id="tab-login" role="tab" aria-selected="true">Войти</button>
-      <button type="button" class="auth-tab" id="tab-create" role="tab" aria-selected="false">Создать</button>
+      <button type="button" class="auth-tab" id="tab-create" role="tab" aria-selected="false" disabled>Создать</button>
     </div>
     <label class="auth-create" for="nickname" hidden>Имя профиля</label>
     <input class="auth-create" id="nickname" type="text" spellcheck="false" autocomplete="off" hidden />
@@ -1888,6 +1953,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       </form>
     </section>
     <section id="fixes" class="bf-page" hidden>
+      <p id="fixes-status" hidden></p>
       <div id="fixes-wrap">
         <div id="fixes-list">
           <div id="fixes-chips"></div>
@@ -1973,6 +2039,25 @@ function threadTitle(tone: Chip['tone']): string {
     return 'Сообщение';
   }
   return 'Ошибка';
+}
+
+function dataError(detail: string): string {
+  return `Ошибка запроса данных: ${detail}`;
+}
+
+function formatCopyReport(report: CopyReport): string {
+  if (report.readFailed) {
+    return 'Не удалось прочитать канал.';
+  }
+  const eligible = report.copied + report.failed;
+  return `Скопировано ${report.copied} из ${eligible}. Пропущено без текста: ${report.skipped}. Ошибок: ${report.failed}. Ответов в ветках: ${report.repliesCopied}, ошибок ответов: ${report.repliesFailed}. Веток не создано: ${report.threadsSkipped}.`;
+}
+
+function formatClearReport(report: ClearReport): string {
+  if (report.readFailed) {
+    return 'Не удалось прочитать канал.';
+  }
+  return `Удалено ${report.deleted} из ${report.found}. Ответов в ветках: ${report.repliesDeleted}. Ошибок: ${report.failed}.`;
 }
 
 function asInt(value: unknown): number | null {

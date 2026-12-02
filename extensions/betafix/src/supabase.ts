@@ -55,64 +55,35 @@ export async function loadSession(apiKey: string, adminHash: string): Promise<Se
   if (!apiKey || /[\r\n]/.test(apiKey) || !/^[a-f0-9]{64}$/.test(adminHash)) {
     return { ok: false, reason: 'rejected' };
   }
-  const adminResult = await request(
-    apiKey,
-    `/beta_feedback_admin?select=id,id_profile,nickname,role,active,id_discord_profile&key=eq.${encodeURIComponent(adminHash)}&active=eq.true`,
-  );
+  const adminResult = await write(apiKey, '/rpc/load_beta_session', { p_key: adminHash });
   if (!adminResult.ok) {
     return { ok: false, reason: failureReason(adminResult.status) };
   }
-  const admin = asArray(adminResult.body)
-    .map(asAdmin)
-    .find((row): row is AdminProfile => row !== undefined);
-  if (!admin) {
+  const body = asRecord(adminResult.body);
+  const admin = body ? asAdmin(body.admin) : undefined;
+  if (!body || !admin) {
     return { ok: false, reason: 'rejected' };
   }
-
-  const linksResult = await request(
-    apiKey,
-    `/beta_feedback_links?select=id,id_project,id_profile&id_profile=eq.${admin.id_profile}`,
-  );
-  if (!linksResult.ok) {
-    return { ok: false, reason: failureReason(linksResult.status) };
-  }
-  const links = asArray(linksResult.body)
+  const links = asArray(body.links)
     .map(asLink)
     .filter((row): row is LinkRow => row !== undefined);
-
-  const projectIds = [...new Set(links.map((link) => link.id_project))];
-  if (projectIds.length === 0) {
-    return { ok: true, admin, links, projects: [] };
-  }
-
-  const projectsResult = await request(
-    apiKey,
-    `/beta_feedback_project?select=id,id_project,title,id_channel,id_channel_fix,token&id_project=in.(${projectIds.join(',')})`,
-  );
-  if (!projectsResult.ok) {
-    return { ok: false, reason: failureReason(projectsResult.status) };
-  }
-  const projects = asArray(projectsResult.body)
+  const projects = asArray(body.projects)
     .map(asProject)
     .filter((row): row is ProjectRow => row !== undefined);
   return { ok: true, admin, links, projects };
 }
 
-export async function listActiveAdmins(key: string): Promise<AdminListResult> {
-  if (!key || /[\r\n]/.test(key)) {
+export async function listActiveAdmins(key: string, adminHash: string): Promise<AdminListResult> {
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash)) {
     return { ok: false, reason: 'rejected' };
   }
-  const result = await request(
-    key,
-    '/beta_feedback_admin?select=id,id_profile,nickname,role,active&active=eq.true',
-  );
-  if (!result.ok) {
-    return { ok: false, reason: failureReason(result.status) };
+  const result = await write(key, '/rpc/list_beta_admins', { p_key: adminHash });
+  if (!result.ok || result.body === null) {
+    return { ok: false, reason: result.ok ? 'rejected' : failureReason(result.status) };
   }
   const admins = asArray(result.body)
-    .map(asAdmin)
-    .filter((row): row is AdminProfile => row !== undefined && row.active)
-    .map((row) => ({ id: row.id, id_profile: row.id_profile, nickname: row.nickname }))
+    .map(asAdminListItem)
+    .filter((row): row is AdminListItem => row !== undefined)
     .sort((a, b) => a.nickname.localeCompare(b.nickname, 'ru') || a.id - b.id);
   return { ok: true, admins };
 }
@@ -192,15 +163,16 @@ export async function createAdminProfile(
 
 export async function insertBetaFix(
   key: string,
+  adminHash: string,
   row: BetaFixInsert,
 ): Promise<{ ok: true } | { ok: false; detail: string }> {
-  if (!key || /[\r\n]/.test(key) || !row.text.trim()) {
-    return { ok: false, detail: 'пустой ключ или текст' };
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !row.text.trim()) {
+    return { ok: false, detail: 'пустой ключ, хеш или текст' };
   }
   const ids = row.reply_to_id_message.filter((id) => /^\d{5,}$/.test(id));
   const result = await write(key, '/rpc/insert_beta_fix', {
+    p_key: adminHash,
     p_text: row.text,
-    p_id_profile: row.id_profile,
     p_id_project: row.id_project,
     p_reply_to_id_message: ids,
     p_report_ids: row.reportIds,
@@ -342,6 +314,23 @@ function asInt(value: unknown): number | undefined {
     }
   }
   return undefined;
+}
+
+function asAdminListItem(value: unknown): AdminListItem | undefined {
+  const row = asRecord(value);
+  if (!row) {
+    return undefined;
+  }
+  const id = asInt(row.id);
+  const idProfile = asInt(row.id_profile);
+  if (id === undefined || idProfile === undefined) {
+    return undefined;
+  }
+  return {
+    id,
+    id_profile: idProfile,
+    nickname: typeof row.nickname === 'string' ? row.nickname : '',
+  };
 }
 
 function asAdmin(value: unknown): AdminProfile | undefined {

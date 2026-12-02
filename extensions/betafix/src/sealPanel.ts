@@ -2,13 +2,22 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { adminSeal } from './seal';
 
+export interface SealActions {
+  copyMessages(from: string, to: string): Promise<string>;
+  clearMessages(channel: string): Promise<string>;
+}
+
 /** Calculator for the beta_feedback_admin.key cell. Nothing typed here is stored. */
 export class BetaSeal implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   private ready = false;
   private pendingKey = '';
+  private projectReady = false;
 
-  constructor(private readonly extensionUri: vscode.Uri) {}
+  constructor(
+    private readonly extensionUri: vscode.Uri,
+    private readonly actions: SealActions,
+  ) {}
 
   open(publishableKey: string): void {
     this.pendingKey = publishableKey;
@@ -41,11 +50,23 @@ export class BetaSeal implements vscode.Disposable {
     this.ready = false;
   }
 
+  setProjectReady(ready: boolean): void {
+    this.projectReady = ready;
+    this.pushProject();
+  }
+
   private pushKey(): void {
     if (!this.panel || !this.ready) {
       return;
     }
     void this.panel.webview.postMessage({ type: 'prefill', key: this.pendingKey });
+  }
+
+  private pushProject(): void {
+    if (!this.panel || !this.ready) {
+      return;
+    }
+    void this.panel.webview.postMessage({ type: 'project', ready: this.projectReady });
   }
 
   private async onMessage(message: unknown): Promise<void> {
@@ -56,6 +77,20 @@ export class BetaSeal implements vscode.Disposable {
     if (row.type === 'ready') {
       this.ready = true;
       this.pushKey();
+      this.pushProject();
+      return;
+    }
+    if (row.type === 'copyMessages') {
+      const from = typeof row.from === 'string' ? row.from : '';
+      const to = typeof row.to === 'string' ? row.to : '';
+      const text = await this.actions.copyMessages(from, to).catch(() => 'Не удалось скопировать.');
+      void this.panel.webview.postMessage({ type: 'copyResult', text });
+      return;
+    }
+    if (row.type === 'clearMessages') {
+      const channel = typeof row.channel === 'string' ? row.channel : '';
+      const text = await this.actions.clearMessages(channel).catch(() => 'Не удалось очистить.');
+      void this.panel.webview.postMessage({ type: 'clearResult', text });
       return;
     }
     if (row.type === 'seal' && typeof row.key === 'string' && typeof row.password === 'string') {
@@ -119,6 +154,28 @@ function html(): string {
     }
     main { margin: 0 auto; max-width: 560px; padding: 20px 24px 40px; }
     h2 { font-size: 1em; font-weight: 600; margin: 0 0 14px; }
+    #discord { margin-top: 28px; }
+    #discord h2 { margin-top: 28px; }
+    #discord h2:first-child { margin-top: 0; }
+    .discord-run {
+      margin-top: 14px;
+      padding: 6px 12px;
+      border: none;
+      border-radius: 2px;
+      background: var(--vscode-button-background);
+      color: var(--vscode-button-foreground);
+      font: inherit;
+      cursor: pointer;
+    }
+    .discord-run:hover:not(:disabled) {
+      background: var(--vscode-button-hoverBackground);
+    }
+    .discord-run:disabled { opacity: 0.6; cursor: default; }
+    .discord-result {
+      margin: 10px 0 0;
+      min-height: 1.2em;
+      color: var(--vscode-descriptionForeground);
+    }
     label {
       display: block;
       margin: 12px 0 6px;
@@ -132,6 +189,52 @@ function html(): string {
       border: 1px solid var(--vscode-input-border, transparent);
       border-radius: 2px;
       font: inherit;
+    }
+    .auth-password {
+      position: relative;
+    }
+    .auth-password input {
+      padding-right: 28px;
+    }
+    #password-toggle {
+      position: absolute;
+      top: 0;
+      right: 0;
+      bottom: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 28px;
+      padding: 0;
+      border: none;
+      border-radius: 2px;
+      background: transparent;
+      color: var(--vscode-descriptionForeground);
+      cursor: pointer;
+    }
+    #password-toggle:hover:not(:disabled) {
+      color: var(--vscode-foreground);
+    }
+    #password-toggle .tool-icon {
+      align-items: center;
+      display: inline-flex;
+      height: 16px;
+      justify-content: center;
+      width: 16px;
+    }
+    #password-toggle .tool-icon svg {
+      display: block;
+      height: 16px;
+      width: 16px;
+    }
+    #password-toggle .tool-icon[data-mode='hide'] {
+      display: none;
+    }
+    #password-toggle.is-shown .tool-icon[data-mode='show'] {
+      display: none;
+    }
+    #password-toggle.is-shown .tool-icon[data-mode='hide'] {
+      display: inline-flex;
     }
     #seal {
       display: block;
@@ -157,15 +260,41 @@ function html(): string {
     <label for="key">Публичный ключ</label>
     <input id="key" type="text" spellcheck="false" autocomplete="off" />
     <label for="password">Пароль</label>
-    <input id="password" type="password" spellcheck="false" autocomplete="off" />
+    <div class="auth-password">
+      <input id="password" type="password" spellcheck="false" autocomplete="off" />
+      <button id="password-toggle" type="button" title="Показать пароль" aria-label="Показать пароль" aria-pressed="false">${sealIcon(EYE, 'show')}${sealIcon(EYE_OFF, 'hide')}</button>
+    </div>
     <button id="seal" type="button" hidden title="Скопировать"></button>
+    <div id="discord" hidden>
+      <h2>Копирование сообщений</h2>
+      <label for="copy-from">Откуда</label>
+      <input id="copy-from" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
+      <label for="copy-to">Куда</label>
+      <input id="copy-to" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
+      <button id="copy-run" class="discord-run" type="button">Копировать</button>
+      <p id="copy-result" class="discord-result"></p>
+      <h2>Очистка сообщений</h2>
+      <label for="clear-channel">Канал</label>
+      <input id="clear-channel" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
+      <button id="clear-run" class="discord-run" type="button">Очистить</button>
+      <p id="clear-result" class="discord-result"></p>
+    </div>
   </main>
   <div id="bar" class="bf-overlay" hidden><div id="thumb" class="bf-overlay-thumb"></div></div>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
     const keyInput = document.getElementById('key');
     const passwordInput = document.getElementById('password');
+    const passwordToggle = document.getElementById('password-toggle');
     const sealButton = document.getElementById('seal');
+    const discordBlock = document.getElementById('discord');
+    const copyFrom = document.getElementById('copy-from');
+    const copyTo = document.getElementById('copy-to');
+    const copyRun = document.getElementById('copy-run');
+    const copyResult = document.getElementById('copy-result');
+    const clearChannel = document.getElementById('clear-channel');
+    const clearRun = document.getElementById('clear-run');
+    const clearResult = document.getElementById('clear-result');
     const scroll = document.scrollingElement || document.documentElement;
     const bar = document.getElementById('bar');
     const thumb = document.getElementById('thumb');
@@ -214,9 +343,35 @@ function html(): string {
 
     keyInput.addEventListener('input', publish);
     passwordInput.addEventListener('input', publish);
+    passwordToggle.addEventListener('click', () => {
+      const visible = passwordInput.type === 'password';
+      passwordInput.type = visible ? 'text' : 'password';
+      passwordToggle.classList.toggle('is-shown', visible);
+      passwordToggle.setAttribute('aria-pressed', visible ? 'true' : 'false');
+      const label = visible ? 'Скрыть пароль' : 'Показать пароль';
+      passwordToggle.title = label;
+      passwordToggle.setAttribute('aria-label', label);
+      passwordInput.focus();
+    });
+    function setBusy(busy) {
+      copyFrom.disabled = busy;
+      copyTo.disabled = busy;
+      copyRun.disabled = busy;
+      clearChannel.disabled = busy;
+      clearRun.disabled = busy;
+    }
+
     sealButton.addEventListener('click', () => {
       if (!shown || sealButton.hidden) return;
       vscode.postMessage({ type: 'copy', key: keyInput.value, password: passwordInput.value });
+    });
+    copyRun.addEventListener('click', () => {
+      setBusy(true);
+      vscode.postMessage({ type: 'copyMessages', from: copyFrom.value, to: copyTo.value });
+    });
+    clearRun.addEventListener('click', () => {
+      setBusy(true);
+      vscode.postMessage({ type: 'clearMessages', channel: clearChannel.value });
     });
     window.addEventListener('message', (event) => {
       const message = event.data;
@@ -237,6 +392,23 @@ function html(): string {
         copiedTimer = window.setTimeout(() => {
           if (shown) sealButton.textContent = shown;
         }, 1200);
+        return;
+      }
+      if (message.type === 'project') {
+        discordBlock.hidden = message.ready !== true;
+        updateBar();
+        return;
+      }
+      if (message.type === 'copyResult') {
+        setBusy(false);
+        if (typeof message.text === 'string' && message.text) copyResult.textContent = message.text;
+        updateBar();
+        return;
+      }
+      if (message.type === 'clearResult') {
+        setBusy(false);
+        if (typeof message.text === 'string' && message.text) clearResult.textContent = message.text;
+        updateBar();
       }
     });
     scroll.addEventListener('scroll', updateBar);
@@ -248,6 +420,13 @@ function html(): string {
 </body>
 </html>`;
 }
+
+function sealIcon(markup: string, mode: string): string {
+  return `<span class="tool-icon" data-mode="${mode}">${markup}</span>`;
+}
+
+const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
+const EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m2 2 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {

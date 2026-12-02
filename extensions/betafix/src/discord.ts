@@ -74,7 +74,7 @@ export async function listMessages(
   token: string,
   channelId: string,
   cursor?: { before?: string; after?: string; limit?: number },
-): Promise<{ ok: true; page: MessagePage } | { ok: false }> {
+): Promise<{ ok: true; page: MessagePage } | { ok: false; detail: string }> {
   const limit = pageLimit(cursor?.limit);
   const params = new URLSearchParams();
   params.set('limit', String(limit));
@@ -83,10 +83,11 @@ export async function listMessages(
   } else if (cursor?.after) {
     params.set('after', cursor.after);
   }
-  const body = await getMessages(token, channelId, params);
-  if (!body) {
-    return { ok: false };
+  const listed = await getMessages(token, channelId, params);
+  if (!listed.ok) {
+    return { ok: false, detail: listed.detail };
   }
+  const body = listed.messages;
   const chips = body
     .map(asChip)
     .filter((chip): chip is Chip => chip !== undefined)
@@ -114,10 +115,11 @@ export async function listThreadReplies(
   if (before) {
     params.set('before', before);
   }
-  const body = await getMessages(token, threadId, params);
-  if (!body) {
+  const listed = await getMessages(token, threadId, params);
+  if (!listed.ok) {
     return { ok: false };
   }
+  const body = listed.messages;
   const replies = body
     .map(asReply)
     .filter((reply): reply is TimedReply => reply !== undefined)
@@ -316,13 +318,867 @@ export async function startThread(
   return { ok: true, threadId };
 }
 
+const RECENT = 10;
+const FILE_LIMIT = 10;
+const FILE_BYTES = 25 * 1024 * 1024;
+const CONTENT_LIMIT = 2000;
+const RETRY_CAP_MS = 5000;
+const THREAD_PAGE_CAP = 100;
+const JSON_TIMEOUT_MS = 20_000;
+const FILE_TIMEOUT_MS = 60_000;
+
+export interface CopyReport {
+  readFailed: boolean;
+  skipped: number;
+  copied: number;
+  failed: number;
+  threadsSkipped: number;
+  repliesCopied: number;
+  repliesFailed: number;
+}
+
+export interface ClearReport {
+  readFailed: boolean;
+  found: number;
+  deleted: number;
+  repliesDeleted: number;
+  failed: number;
+}
+
+interface MoveFile {
+  filename: string;
+  url: string;
+  size: number;
+}
+
+interface MoveEmbed {
+  title?: string;
+  description?: string;
+  url?: string;
+  color?: number;
+  timestamp?: string;
+  footer?: { text: string; icon_url?: string };
+  image?: { url: string };
+  thumbnail?: { url: string };
+  author?: { name: string; url?: string; icon_url?: string };
+  fields?: { name: string; value: string; inline?: boolean }[];
+}
+
+interface MoveMessage {
+  id: string;
+  content: string;
+  embeds: MoveEmbed[];
+  files: MoveFile[];
+  filesBroken: boolean;
+  authorName: string;
+  authorAvatar: string;
+  threadId: string;
+  threadName: string;
+  threadCount: number;
+}
+
+interface MoveFace {
+  name: string;
+  avatar: string;
+}
+
+type MoveRoute =
+  | { kind: 'hook'; hook: DiscordHook }
+  | { kind: 'bot' }
+  | { kind: 'none' };
+
+/** Copies the 10 newest channel messages in date order, then every reply in their threads. */
+export async function copyRecentMessages(token: string, fromId: string, toId: string): Promise<CopyReport> {
+  const report: CopyReport = {
+    readFailed: false,
+    skipped: 0,
+    copied: 0,
+    failed: 0,
+    threadsSkipped: 0,
+    repliesCopied: 0,
+    repliesFailed: 0,
+  };
+  const source = snowflake(fromId);
+  const target = snowflake(toId);
+  if (!source || !target || source === target || !botToken(token)) {
+    return { ...report, readFailed: true };
+  }
+  const params = new URLSearchParams();
+  params.set('limit', String(RECENT));
+  const body = await readMessages(token, source, params);
+  if (!body) {
+    return { ...report, readFailed: true };
+  }
+  const recent = body.slice().sort(byMessageDate);
+  const resolved = await resolveHook(token, target, undefined);
+  const route: MoveRoute = resolved.denied
+    ? { kind: 'bot' }
+    : resolved.hook
+      ? { kind: 'hook', hook: resolved.hook }
+      : { kind: 'none' };
+  for (const item of recent) {
+    const message = asMoveMessage(item);
+    if (!message) {
+      report.failed += 1;
+      continue;
+    }
+    if (!hasMoveBody(message)) {
+      report.skipped += 1;
+      continue;
+    }
+    const posted = await postMove(token, target, message, route, '');
+    if (!posted) {
+      report.failed += 1;
+      continue;
+    }
+    report.copied += 1;
+    if (!message.threadId) {
+      continue;
+    }
+    const thread = await startThread(token, target, posted, message.threadName);
+    if (!thread.ok) {
+      report.threadsSkipped += 1;
+      continue;
+    }
+    const listed = await listAllMessages(token, message.threadId);
+    if (!listed) {
+      report.repliesFailed += 1;
+      continue;
+    }
+    if (listed.capped) {
+      report.repliesFailed += 1;
+    }
+    const ordered = listed.rows.slice().reverse();
+    for (const replyItem of ordered) {
+      const reply = asMoveMessage(replyItem);
+      if (!reply || reply.id === message.id || !hasMoveBody(reply)) {
+        continue;
+      }
+      const sent = await postMove(token, thread.threadId, reply, route, thread.threadId);
+      if (sent) {
+        report.repliesCopied += 1;
+      } else {
+        report.repliesFailed += 1;
+      }
+    }
+  }
+  return report;
+}
+
+/** Deletes the 10 newest channel messages and the replies in their threads. */
+export async function clearRecentMessages(token: string, channelId: string): Promise<ClearReport> {
+  const report: ClearReport = {
+    readFailed: false,
+    found: 0,
+    deleted: 0,
+    repliesDeleted: 0,
+    failed: 0,
+  };
+  const channel = snowflake(channelId);
+  if (!channel || !botToken(token)) {
+    return { ...report, readFailed: true };
+  }
+  const params = new URLSearchParams();
+  params.set('limit', String(RECENT));
+  const body = await readMessages(token, channel, params);
+  if (!body) {
+    return { ...report, readFailed: true };
+  }
+  report.found = body.length;
+  for (const item of body) {
+    const message = asMoveMessage(item);
+    if (!message) {
+      report.failed += 1;
+      continue;
+    }
+    if (message.threadId) {
+      const replies = await deleteThreadTree(token, message.threadId, message.id, message.threadCount);
+      report.repliesDeleted += replies.deleted;
+      report.failed += replies.failed;
+    }
+    if (await deleteMessage(token, channel, message.id)) {
+      report.deleted += 1;
+    } else {
+      report.failed += 1;
+    }
+  }
+  return report;
+}
+
+async function postMove(
+  token: string,
+  channelId: string,
+  message: MoveMessage,
+  route: MoveRoute,
+  threadId: string,
+): Promise<string> {
+  if (route.kind === 'none') {
+    return '';
+  }
+  const content = message.content.replace(/\r\n/g, '\n');
+  if (content.length > CONTENT_LIMIT || !hasMoveBody(message)) {
+    return '';
+  }
+  if (message.filesBroken || message.files.length > FILE_LIMIT) {
+    return '';
+  }
+  if (message.files.some((file) => file.size > FILE_BYTES)) {
+    return '';
+  }
+  const files: { filename: string; bytes: Uint8Array }[] = [];
+  for (const file of message.files) {
+    const bytes = await downloadFile(file.url);
+    if (!bytes) {
+      return '';
+    }
+    files.push({ filename: file.filename, bytes });
+  }
+  const face = moveFace(message);
+  const embeds = message.embeds.length > 0 ? message.embeds : undefined;
+  if (route.kind === 'hook' && face && !threadId) {
+    return postHook(route.hook, content, face, '', embeds, files);
+  }
+  if (route.kind === 'hook' && face && threadId) {
+    return postHook(route.hook, content, face, threadId, embeds, files);
+  }
+  const destination = threadId || channelId;
+  return postBot(token, destination, content, embeds, files);
+}
+
+async function postHook(
+  hook: DiscordHook,
+  content: string,
+  face: MoveFace,
+  threadId: string,
+  embeds: MoveEmbed[] | undefined,
+  files: { filename: string; bytes: Uint8Array }[],
+): Promise<string> {
+  const params = new URLSearchParams();
+  params.set('wait', 'true');
+  if (threadId) {
+    params.set('thread_id', threadId);
+  }
+  const payload: { content?: string; username: string; avatar_url: string; embeds?: MoveEmbed[] } = {
+    username: face.name,
+    avatar_url: face.avatar,
+  };
+  if (content.trim()) {
+    payload.content = content;
+  }
+  if (embeds) {
+    payload.embeds = embeds;
+  }
+  const url = `${API}/webhooks/${encodeURIComponent(hook.id)}/${encodeURIComponent(hook.token)}?${params.toString()}`;
+  const sent = await postPayload(url, {}, payload, files);
+  return sent ? postedId(sent) : '';
+}
+
+async function postBot(
+  token: string,
+  channelId: string,
+  content: string,
+  embeds: MoveEmbed[] | undefined,
+  files: { filename: string; bytes: Uint8Array }[],
+): Promise<string> {
+  if (!snowflake(channelId)) {
+    return '';
+  }
+  const payload: { content?: string; embeds?: MoveEmbed[] } = {};
+  if (content.trim()) {
+    payload.content = content;
+  }
+  if (embeds) {
+    payload.embeds = embeds;
+  }
+  const url = `${API}/channels/${encodeURIComponent(channelId)}/messages`;
+  const sent = await postPayload(url, { Authorization: `Bot ${token}` }, payload, files);
+  return sent ? postedId(sent) : '';
+}
+
+async function postPayload(
+  url: string,
+  headers: Record<string, string>,
+  payload: unknown,
+  files: { filename: string; bytes: Uint8Array }[],
+): Promise<unknown> {
+  const timeout = files.length > 0 ? FILE_TIMEOUT_MS : JSON_TIMEOUT_MS;
+  if (files.length === 0) {
+    const result = await exchange(url, 'POST', { ...headers, 'Content-Type': 'application/json' }, JSON.stringify(payload), timeout);
+    if (!result || result.status < 200 || result.status >= 300) {
+      return undefined;
+    }
+    return result.body;
+  }
+  const packed = multipartBody(payload, files);
+  const result = await exchange(
+    url,
+    'POST',
+    { ...headers, 'Content-Type': packed.contentType },
+    packed.body,
+    timeout,
+  );
+  if (!result || result.status < 200 || result.status >= 300) {
+    return undefined;
+  }
+  return result.body;
+}
+
+async function deleteThreadTree(
+  token: string,
+  threadId: string,
+  parentId: string,
+  threadCount: number,
+): Promise<{ deleted: number; failed: number }> {
+  const listed = await listAllMessages(token, threadId);
+  const ids = (listed?.rows ?? [])
+    .map(messageSnowflake)
+    .filter((id) => id !== '' && id !== parentId);
+  if (await deleteChannel(token, threadId)) {
+    return { deleted: listed ? ids.length : threadCount, failed: 0 };
+  }
+  if (!listed) {
+    return { deleted: 0, failed: 1 };
+  }
+  let deleted = 0;
+  let failed = 0;
+  for (const id of ids) {
+    if (await deleteMessage(token, threadId, id)) {
+      deleted += 1;
+    } else {
+      failed += 1;
+    }
+  }
+  return { deleted, failed };
+}
+
+async function deleteChannel(token: string, channelId: string): Promise<boolean> {
+  if (!snowflake(channelId)) {
+    return false;
+  }
+  const result = await exchange(
+    `${API}/channels/${encodeURIComponent(channelId)}`,
+    'DELETE',
+    { Authorization: `Bot ${token}` },
+    undefined,
+    JSON_TIMEOUT_MS,
+  );
+  return result !== undefined && (result.status === 200 || result.status === 204 || result.status === 404);
+}
+
+async function deleteMessage(token: string, channelId: string, messageId: string): Promise<boolean> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return false;
+  }
+  const result = await exchange(
+    `${API}/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+    'DELETE',
+    { Authorization: `Bot ${token}` },
+    undefined,
+    JSON_TIMEOUT_MS,
+  );
+  return result !== undefined && (result.status === 200 || result.status === 204 || result.status === 404);
+}
+
+async function listAllMessages(
+  token: string,
+  channelId: string,
+): Promise<{ rows: unknown[]; capped: boolean } | undefined> {
+  const rows: unknown[] = [];
+  let before = '';
+  for (let page = 0; page < THREAD_PAGE_CAP; page += 1) {
+    const params = new URLSearchParams();
+    params.set('limit', '100');
+    if (before) {
+      params.set('before', before);
+    }
+    const body = await readMessages(token, channelId, params);
+    if (!body) {
+      return rows.length === 0 ? undefined : { rows, capped: true };
+    }
+    if (body.length === 0) {
+      return { rows, capped: false };
+    }
+    rows.push(...body);
+    if (body.length < 100) {
+      return { rows, capped: false };
+    }
+    const oldest = oldestSnowflake(body);
+    if (!oldest || oldest === before) {
+      return { rows, capped: false };
+    }
+    before = oldest;
+  }
+  return { rows, capped: true };
+}
+
+async function readMessages(
+  token: string,
+  channelId: string,
+  params: URLSearchParams,
+): Promise<unknown[] | undefined> {
+  if (!botToken(token) || !snowflake(channelId)) {
+    return undefined;
+  }
+  const result = await exchange(
+    `${API}/channels/${encodeURIComponent(channelId)}/messages?${params.toString()}`,
+    'GET',
+    { Authorization: `Bot ${token}` },
+    undefined,
+    JSON_TIMEOUT_MS,
+  );
+  if (!result || result.status < 200 || result.status >= 300 || !Array.isArray(result.body)) {
+    return undefined;
+  }
+  return result.body;
+}
+
+async function downloadFile(url: string): Promise<Uint8Array | undefined> {
+  if (!/^https:\/\/\S+$/.test(url)) {
+    return undefined;
+  }
+  try {
+    const response = await fetch(url, { signal: AbortSignal.timeout(FILE_TIMEOUT_MS) });
+    if (!response.ok) {
+      return undefined;
+    }
+    const length = Number(response.headers.get('content-length'));
+    if (Number.isFinite(length) && length > FILE_BYTES) {
+      return undefined;
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    if (bytes.byteLength > FILE_BYTES) {
+      return undefined;
+    }
+    return bytes;
+  } catch {
+    return undefined;
+  }
+}
+
+async function exchange(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | Uint8Array | undefined,
+  timeoutMs: number,
+): Promise<{ status: number; body: unknown } | undefined> {
+  const first = await exchangeOnce(url, method, headers, body, timeoutMs);
+  if (!first || first.status !== 429) {
+    return first;
+  }
+  await delay(Math.min(RETRY_CAP_MS, Math.max(0, first.retryAfterMs)));
+  const second = await exchangeOnce(url, method, headers, body, timeoutMs);
+  if (!second) {
+    return undefined;
+  }
+  return { status: second.status, body: second.body };
+}
+
+async function exchangeOnce(
+  url: string,
+  method: string,
+  headers: Record<string, string>,
+  body: string | Uint8Array | undefined,
+  timeoutMs: number,
+): Promise<{ status: number; body: unknown; retryAfterMs: number } | undefined> {
+  try {
+    const response = await fetch(url, {
+      method,
+      headers,
+      body: body === undefined ? undefined : typeof body === 'string' ? body : Buffer.from(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (response.status === 204) {
+      return { status: 204, body: undefined, retryAfterMs: 0 };
+    }
+    const text = await response.text();
+    let parsed: unknown;
+    if (text) {
+      try {
+        parsed = JSON.parse(text) as unknown;
+      } catch {
+        parsed = undefined;
+      }
+    }
+    return { status: response.status, body: parsed, retryAfterMs: retryAfterOf(response, parsed) };
+  } catch {
+    return undefined;
+  }
+}
+
+function retryAfterOf(response: Response, body: unknown): number {
+  const header = Number(response.headers.get('retry-after'));
+  if (Number.isFinite(header) && header >= 0) {
+    return header * 1000;
+  }
+  if (typeof body === 'object' && body !== null && !Array.isArray(body)) {
+    const value = Number((body as { retry_after?: unknown }).retry_after);
+    if (Number.isFinite(value) && value >= 0) {
+      return value * 1000;
+    }
+  }
+  return 1000;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+function multipartBody(
+  payload: unknown,
+  files: { filename: string; bytes: Uint8Array }[],
+): { body: Uint8Array; contentType: string } {
+  const boundary = `BetaFix${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+  const chunks: Uint8Array[] = [];
+  const encoder = new TextEncoder();
+  const push = (text: string) => {
+    chunks.push(encoder.encode(text));
+  };
+  push(
+    `--${boundary}\r\nContent-Disposition: form-data; name="payload_json"\r\nContent-Type: application/json\r\n\r\n${JSON.stringify(payload)}\r\n`,
+  );
+  files.forEach((file, index) => {
+    const name = file.filename.replace(/["\r\n]/g, '');
+    push(
+      `--${boundary}\r\nContent-Disposition: form-data; name="files[${index}]"; filename="${name}"\r\nContent-Type: application/octet-stream\r\n\r\n`,
+    );
+    chunks.push(file.bytes);
+    push('\r\n');
+  });
+  push(`--${boundary}--\r\n`);
+  const length = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+  const body = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    body.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+function asMoveMessage(value: unknown): MoveMessage | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const row = value as {
+    id?: unknown;
+    content?: unknown;
+    embeds?: unknown;
+    attachments?: unknown;
+    author?: unknown;
+    thread?: unknown;
+  };
+  const id = snowflake(row.id);
+  if (!id) {
+    return undefined;
+  }
+  const files = filesOf(row.attachments);
+  const author = moveAuthor(row.author);
+  const thread = moveThread(row.thread);
+  return {
+    id,
+    content: typeof row.content === 'string' ? row.content : '',
+    embeds: embedsOf(row.embeds, new Set(files.files.map((file) => file.filename))),
+    files: files.files,
+    filesBroken: files.broken,
+    authorName: author.name,
+    authorAvatar: author.avatar,
+    threadId: thread.id,
+    threadName: thread.name,
+    threadCount: thread.count,
+  };
+}
+
+function filesOf(value: unknown): { files: MoveFile[]; broken: boolean } {
+  if (!Array.isArray(value) || value.length === 0) {
+    return { files: [], broken: false };
+  }
+  if (value.length > FILE_LIMIT) {
+    return { files: [], broken: true };
+  }
+  const files: MoveFile[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index];
+    if (typeof item !== 'object' || item === null) {
+      return { files: [], broken: true };
+    }
+    const row = item as { filename?: unknown; url?: unknown; size?: unknown };
+    const url = typeof row.url === 'string' && /^https:\/\/\S+$/.test(row.url) ? row.url : '';
+    if (!url) {
+      return { files: [], broken: true };
+    }
+    const size = typeof row.size === 'number' && Number.isFinite(row.size) ? row.size : 0;
+    if (size > FILE_BYTES) {
+      return { files: [], broken: true };
+    }
+    files.push({ filename: fileNameOf(row.filename, index), url, size });
+  }
+  return { files, broken: false };
+}
+
+function fileNameOf(value: unknown, index: number): string {
+  const raw = typeof value === 'string' ? value : '';
+  const base = raw.split(/[/\\]/).pop() ?? '';
+  const cleaned = base.replace(/[\r\n"]/g, '').trim().slice(0, 200);
+  return cleaned || `file-${index + 1}`;
+}
+
+function embedsOf(value: unknown, filenames: Set<string>): MoveEmbed[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const embeds: MoveEmbed[] = [];
+  for (const item of value) {
+    const embed = embedOf(item, filenames);
+    if (!embed) {
+      continue;
+    }
+    embeds.push(embed);
+    if (embeds.length === 10) {
+      break;
+    }
+  }
+  return embeds;
+}
+
+function embedOf(value: unknown, filenames: Set<string>): MoveEmbed | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const row = value as Record<string, unknown>;
+  const embed: MoveEmbed = {};
+  if (typeof row.title === 'string' && row.title) {
+    embed.title = row.title;
+  }
+  if (typeof row.description === 'string' && row.description) {
+    embed.description = row.description;
+  }
+  const url = httpsOf(row.url);
+  if (url) {
+    embed.url = url;
+  }
+  if (typeof row.color === 'number' && Number.isInteger(row.color) && row.color >= 0 && row.color <= 0xffffff) {
+    embed.color = row.color;
+  }
+  if (typeof row.timestamp === 'string' && row.timestamp) {
+    embed.timestamp = row.timestamp;
+  }
+  const footer = footerOf(row.footer);
+  if (footer) {
+    embed.footer = footer;
+  }
+  const image = mediaOf(row.image, filenames);
+  if (image) {
+    embed.image = image;
+  }
+  const thumbnail = mediaOf(row.thumbnail, filenames);
+  if (thumbnail) {
+    embed.thumbnail = thumbnail;
+  }
+  const author = embedAuthorOf(row.author);
+  if (author) {
+    embed.author = author;
+  }
+  const fields = fieldsOf(row.fields);
+  if (fields.length > 0) {
+    embed.fields = fields;
+  }
+  return Object.keys(embed).length > 0 ? embed : undefined;
+}
+
+function footerOf(value: unknown): { text: string; icon_url?: string } | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const row = value as { text?: unknown; icon_url?: unknown };
+  if (typeof row.text !== 'string' || !row.text) {
+    return undefined;
+  }
+  const footer: { text: string; icon_url?: string } = { text: row.text };
+  const icon = httpsOf(row.icon_url);
+  if (icon) {
+    footer.icon_url = icon;
+  }
+  return footer;
+}
+
+function mediaOf(value: unknown, filenames: Set<string>): { url: string } | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const url = (value as { url?: unknown }).url;
+  if (typeof url !== 'string' || !url) {
+    return undefined;
+  }
+  if (/^https:\/\/\S+$/.test(url)) {
+    return { url };
+  }
+  const match = /^attachment:\/\/(\S+)$/.exec(url);
+  if (match && filenames.has(match[1])) {
+    return { url };
+  }
+  return undefined;
+}
+
+function embedAuthorOf(value: unknown): { name: string; url?: string; icon_url?: string } | undefined {
+  if (typeof value !== 'object' || value === null) {
+    return undefined;
+  }
+  const row = value as { name?: unknown; url?: unknown; icon_url?: unknown };
+  if (typeof row.name !== 'string' || !row.name) {
+    return undefined;
+  }
+  const author: { name: string; url?: string; icon_url?: string } = { name: row.name };
+  const url = httpsOf(row.url);
+  if (url) {
+    author.url = url;
+  }
+  const icon = httpsOf(row.icon_url);
+  if (icon) {
+    author.icon_url = icon;
+  }
+  return author;
+}
+
+function fieldsOf(value: unknown): { name: string; value: string; inline?: boolean }[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const fields: { name: string; value: string; inline?: boolean }[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const row = item as { name?: unknown; value?: unknown; inline?: unknown };
+    if (typeof row.name !== 'string' || typeof row.value !== 'string' || !row.name || !row.value) {
+      continue;
+    }
+    const field: { name: string; value: string; inline?: boolean } = { name: row.name, value: row.value };
+    if (typeof row.inline === 'boolean') {
+      field.inline = row.inline;
+    }
+    fields.push(field);
+    if (fields.length === 25) {
+      break;
+    }
+  }
+  return fields;
+}
+
+function moveAuthor(value: unknown): { name: string; avatar: string } {
+  if (typeof value !== 'object' || value === null) {
+    return { name: '', avatar: '' };
+  }
+  const author = value as { id?: unknown; username?: unknown; global_name?: unknown; avatar?: unknown };
+  const id = snowflake(author.id);
+  return {
+    name: textOf(author.global_name) || textOf(author.username),
+    avatar: id ? profileAvatar(id, author.avatar) : '',
+  };
+}
+
+function hasMoveBody(message: MoveMessage): boolean {
+  return (
+    message.content.trim().length > 0 ||
+    message.embeds.length > 0 ||
+    message.files.length > 0 ||
+    message.filesBroken
+  );
+}
+
+function moveFace(message: MoveMessage): MoveFace | undefined {
+  const name = hookName(message.authorName);
+  if (!name || name === '—') {
+    return undefined;
+  }
+  const avatar = /^https:\/\/\S+$/.test(message.authorAvatar)
+    ? message.authorAvatar
+    : 'https://cdn.discordapp.com/embed/avatars/0.png';
+  return { name, avatar };
+}
+
+function moveThread(value: unknown): { id: string; name: string; count: number } {
+  if (typeof value !== 'object' || value === null) {
+    return { id: '', name: '', count: 0 };
+  }
+  const thread = value as { id?: unknown; name?: unknown; message_count?: unknown };
+  const count = thread.message_count;
+  return {
+    id: snowflake(thread.id),
+    name: typeof thread.name === 'string' ? thread.name : '',
+    count: typeof count === 'number' && Number.isFinite(count) && count > 0 ? Math.floor(count) : 0,
+  };
+}
+
+function httpsOf(value: unknown): string {
+  return typeof value === 'string' && /^https:\/\/\S+$/.test(value) ? value : '';
+}
+
+function postedId(value: unknown): string {
+  if (typeof value !== 'object' || value === null) {
+    return '';
+  }
+  return snowflake((value as { id?: unknown }).id);
+}
+
+function messageSnowflake(value: unknown): string {
+  if (typeof value !== 'object' || value === null) {
+    return '';
+  }
+  return snowflake((value as { id?: unknown }).id);
+}
+
+/** Oldest first, so the newest of the batch is posted last and stays the freshest. */
+function byMessageDate(left: unknown, right: unknown): number {
+  const leftTime = messageStamp(left);
+  const rightTime = messageStamp(right);
+  if (leftTime && rightTime && leftTime !== rightTime) {
+    return leftTime < rightTime ? -1 : 1;
+  }
+  const leftId = messageSnowflake(left);
+  const rightId = messageSnowflake(right);
+  if (leftId === rightId) {
+    return 0;
+  }
+  return snowflakeNewer(leftId, rightId) === rightId ? -1 : 1;
+}
+
+function messageStamp(value: unknown): string {
+  if (typeof value !== 'object' || value === null) {
+    return '';
+  }
+  const timestamp = (value as { timestamp?: unknown }).timestamp;
+  return typeof timestamp === 'string' ? timestamp : '';
+}
+
+function oldestSnowflake(rows: unknown[]): string {
+  let oldest = '';
+  for (const row of rows) {
+    const id = messageSnowflake(row);
+    if (!id) {
+      continue;
+    }
+    if (!oldest || snowflakeNewer(oldest, id) === oldest) {
+      oldest = id;
+    }
+  }
+  return oldest;
+}
+
+function botToken(token: string): boolean {
+  return token !== '' && !/[\r\n]/.test(token);
+}
+
 async function deleteThreadCreated(token: string, channelId: string, threadId: string): Promise<void> {
   const params = new URLSearchParams();
   params.set('limit', '10');
-  const body = await getMessages(token, channelId, params);
-  if (!body) {
+  const listed = await getMessages(token, channelId, params);
+  if (!listed.ok) {
     return;
   }
+  const body = listed.messages;
   for (const item of body) {
     const messageId = threadCreatedMessageId(item, threadId);
     if (!messageId) {
@@ -669,9 +1525,9 @@ async function getMessages(
   token: string,
   channelId: string,
   params: URLSearchParams,
-): Promise<unknown[] | undefined> {
+): Promise<{ ok: true; messages: unknown[] } | { ok: false; detail: string }> {
   if (!token || !channelId || /[\r\n]/.test(token) || /[\r\n]/.test(channelId)) {
-    return undefined;
+    return { ok: false, detail: 'канал не задан' };
   }
   try {
     const response = await fetch(
@@ -681,14 +1537,51 @@ async function getMessages(
         signal: AbortSignal.timeout(20_000),
       },
     );
+    const text = await response.text();
     if (!response.ok) {
-      return undefined;
+      return { ok: false, detail: httpErrorDetail(response.status, text) };
     }
-    const body: unknown = await response.json();
-    return Array.isArray(body) ? body : undefined;
-  } catch {
-    return undefined;
+    if (!text.trim()) {
+      return { ok: true, messages: [] };
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      return { ok: false, detail: 'ответ не JSON' };
+    }
+    if (!Array.isArray(parsed)) {
+      return { ok: false, detail: 'ответ не список сообщений' };
+    }
+    return { ok: true, messages: parsed };
+  } catch (error) {
+    return { ok: false, detail: thrownDetail(error) };
   }
+}
+
+function httpErrorDetail(status: number, text: string): string {
+  const trimmed = text.trim();
+  if (trimmed) {
+    try {
+      const parsed = JSON.parse(trimmed) as { message?: unknown };
+      if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim();
+      }
+    } catch {
+      return trimmed.slice(0, 180);
+    }
+  }
+  return `HTTP ${status}`;
+}
+
+function thrownDetail(error: unknown): string {
+  if (error instanceof Error && error.name === 'TimeoutError') {
+    return 'время ожидания истекло';
+  }
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim();
+  }
+  return 'нет ответа';
 }
 
 function asChip(value: unknown): Chip | undefined {

@@ -27,6 +27,8 @@
   const thumb = document.getElementById('thumb');
   const chrome = document.getElementById('chrome');
   const fixesView = document.getElementById('fixes');
+  const fixesStatus = document.getElementById('fixes-status');
+  const fixesWrap = document.getElementById('fixes-wrap');
   const fixesList = document.getElementById('fixes-list');
   const fixesChips = document.getElementById('fixes-chips');
   const fixesBar = document.getElementById('fixes-bar');
@@ -396,6 +398,7 @@
     if (fixesChips) {
       fixesChips.replaceChildren();
     }
+    showFixNotice('');
     paintChrome();
     auth.hidden = false;
     loginButton.disabled = busy;
@@ -405,7 +408,7 @@
     nicknameInput.disabled = busy;
     discordInput.disabled = busy;
     tabLogin.disabled = busy;
-    tabCreate.disabled = busy;
+    tabCreate.disabled = true;
     loginSpin.hidden = !busy;
     authError.hidden = !error;
     authError.textContent = error || '';
@@ -417,6 +420,7 @@
 
   function showStatus(text, spin) {
     if (spin && !text) {
+      status.classList.remove('is-nodata');
       showSkeletonList();
       return;
     }
@@ -424,6 +428,7 @@
     statusSpin.hidden = !spin;
     statusText.hidden = !text;
     statusText.textContent = text || '';
+    status.classList.toggle('is-nodata', text === 'Нет данных для загрузки');
     hideStage();
     paintChrome();
     if (!sessionOn) {
@@ -2707,11 +2712,32 @@
     paint();
   }
 
+  function showFixNotice(text) {
+    if (!fixesStatus || !fixesWrap) {
+      return;
+    }
+    const notice = typeof text === 'string' ? text : '';
+    fixesStatus.hidden = !notice;
+    fixesStatus.textContent = notice;
+    fixesStatus.classList.toggle('is-nodata', notice === 'Нет данных для загрузки');
+    fixesWrap.hidden = Boolean(notice);
+  }
+
   function showFixChips(message) {
     if (!fixesChips || !fixesList) {
       return;
     }
     const incoming = takeChips(message.chips);
+    const notice = typeof message.notice === 'string' ? message.notice : '';
+    if (message.mode !== 'append' && incoming.length === 0 && notice) {
+      fixesChips.replaceChildren();
+      showFixNotice(notice);
+      updateFixesBar();
+      return;
+    }
+    if (message.mode !== 'append' || incoming.length > 0) {
+      showFixNotice('');
+    }
     const follow = message.mode !== 'append' || followingLive(fixesList, fixesChips);
     if (message.mode === 'append') {
       const seen = new Set(
