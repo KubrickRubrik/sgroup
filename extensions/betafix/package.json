@@ -2,7 +2,7 @@
   "name": "betafix",
   "displayName": "BetaFix",
   "description": "Сообщения канала Discord в правой колонке.",
-  "version": "0.7.6",
+  "version": "0.7.10",
   "publisher": "easybusy",
   "license": "MIT",
   "engines": {
@@ -14,6 +14,7 @@
   "main": "./dist/extension.js",
   "activationEvents": [
     "onCommand:betafix.init",
+    "onCommand:betafix.cloudPalette",
     "onWebviewPanel:betafix.panel",
     "onWebviewPanel:beta.panel"
   ],
@@ -22,6 +23,11 @@
       {
         "command": "betafix.init",
         "title": "init",
+        "category": "BetaFix"
+      },
+      {
+        "command": "betafix.cloudPalette",
+        "title": "Палитра облаков",
         "category": "BetaFix"
       }
     ]

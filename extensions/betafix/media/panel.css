@@ -677,25 +677,35 @@ button.pill {
 
 .release-dialog {
   align-self: flex-start;
-  border-color: color-mix(in srgb, var(--thread, #8b9396) 28%, #9aa3a6);
+  border-color: color-mix(in srgb, color-mix(in srgb, var(--thread, #8b9396) var(--cloud-dialog-border-mix, 28%), var(--cloud-dialog-border, #9aa3a6)) var(--cloud-dialog-border-alpha, 100%), transparent);
   border-radius: 6px 16px 16px 16px;
-  background: color-mix(in srgb, var(--thread, #8b9396) 20%, #2a3140);
+  background: color-mix(in srgb, color-mix(in srgb, var(--thread, #8b9396) var(--cloud-dialog-bg-mix, 20%), var(--cloud-dialog-bg, #2a3140)) var(--cloud-dialog-bg-alpha, 100%), transparent);
   padding: 10px 12px;
+}
+
+.talk.is-release.is-error:not(.is-idea) .release-dialog {
+  background: #b800001a;
+  border-color: #ff000033;
+}
+
+.talk.is-release.is-idea:not(.is-error) .release-dialog {
+  background: #00b3ff0d;
+  border-color: #00ffee1f;
 }
 
 .release-reply {
   align-self: flex-start;
   margin-left: 80px;
-  border-color: #8b9396;
+  border-color: #0000002b;
   border-radius: 14px 14px 4px 14px;
-  background: #242a35;
+  background: #222833a3;
 }
 
 .talk.is-release.is-error.is-idea .release-dialog {
   border-color: transparent;
   background:
-    linear-gradient(115deg, color-mix(in srgb, #f2554a 20%, #2a3140), color-mix(in srgb, #37beb0 20%, #2a3140)) padding-box,
-    linear-gradient(115deg, color-mix(in srgb, #f2554a 28%, #9aa3a6), color-mix(in srgb, #37beb0 28%, #9aa3a6)) border-box;
+    linear-gradient(115deg, color-mix(in srgb, color-mix(in srgb, #f2554a var(--cloud-dialog-bg-mix, 20%), var(--cloud-dialog-bg, #2a3140)) var(--cloud-dialog-bg-alpha, 100%), transparent), color-mix(in srgb, color-mix(in srgb, #37beb0 var(--cloud-dialog-bg-mix, 20%), var(--cloud-dialog-bg, #2a3140)) var(--cloud-dialog-bg-alpha, 100%), transparent)) padding-box,
+    linear-gradient(115deg, color-mix(in srgb, color-mix(in srgb, #f2554a var(--cloud-dialog-border-mix, 28%), var(--cloud-dialog-border, #9aa3a6)) var(--cloud-dialog-border-alpha, 100%), transparent), color-mix(in srgb, color-mix(in srgb, #37beb0 var(--cloud-dialog-border-mix, 28%), var(--cloud-dialog-border, #9aa3a6)) var(--cloud-dialog-border-alpha, 100%), transparent)) border-box;
 }
 
 .release-bubble-text {
