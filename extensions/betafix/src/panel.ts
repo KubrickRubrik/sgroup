@@ -32,6 +32,8 @@ import {
   postAsFace,
   postMessage,
   releaseEmbed,
+  patchReleaseEnabled,
+  patchReleaseFlag,
   startThread,
   type Chip,
   type ClearReport,
@@ -50,6 +52,8 @@ import {
   insertBetaFix,
   listActiveAdmins,
   loadSession,
+  setBetaFixEnabled,
+  setBetaFixFlag,
   type AdminListItem,
   type SessionResult,
 } from './supabase';
@@ -72,8 +76,14 @@ const NO_DATA = 'Нет данных для загрузки';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
 const SEND_ERROR = 'Не всё записалось';
 const SEND_REFUSED = 'Не удалось отправить';
+const DIALOG_EMPTY = 'Для диалога требуется исходный текст';
+const DIALOG_LONG = 'Текст диалога длиннее 1024 символов';
 const NO_REPORT_ID = 'Нет ID отчёта';
 const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
+const PUBLISH_FAILED = 'Не удалось изменить публикацию';
+const FLAG_FAILED = 'Не удалось изменить состояние';
+const PUBLISH_DISCORD = 'Не удалось обновить Discord';
+const PUBLISH_SPLIT = 'Состояние в базе и в Discord разъехалось';
 const REPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DISCORD_PROFILE = 'Не удалось прочитать профиль Discord';
 const WEBHOOK_DENIED = 'Боту Discord нужно право «Управлять вебхуками»';
@@ -110,6 +120,8 @@ type ViewMessage =
   | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
   | { type: 'fixBody'; id: string; ok: false }
   | { type: 'sendResult'; accepted: boolean; notice?: string }
+  | { type: 'enabledResult'; id: string; ok: boolean; enabled?: boolean; notice?: string }
+  | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
   | { type: 'banner'; text: string }
   | { type: 'idle' }
   | ShellMessage
@@ -382,7 +394,26 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (row.type === 'send') {
-      await this.send(typeof row.text === 'string' ? row.text : '', stringList(row.targetIds), row.betaFix === true);
+      await this.send(
+        typeof row.text === 'string' ? row.text : '',
+        stringList(row.targetIds),
+        row.betaFix === true,
+        typeof row.dialog === 'string' ? row.dialog : null,
+        row.publish === true,
+        row.release === true,
+        row.thanks === true,
+      );
+    }
+    if (row.type === 'setEnabled' && typeof row.id === 'string' && typeof row.fixId === 'number') {
+      await this.setEnabled(row.id, row.fixId, row.enabled === true, row.webhook === true);
+    }
+    if (
+      row.type === 'setFlag' &&
+      typeof row.id === 'string' &&
+      typeof row.fixId === 'number' &&
+      (row.field === 'release' || row.field === 'thanks')
+    ) {
+      await this.setFlag(row.id, row.fixId, row.field, row.value === true, row.webhook === true);
     }
   }
 
@@ -993,12 +1024,16 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async pollFixes(): Promise<void> {
-    if (this.pollingFixes || !this.token || !this.fixChannelId || !this.fixNewest) {
+    if (this.pollingFixes || !this.token || !this.fixChannelId) {
       return;
     }
     const generation = this.pollGeneration;
     this.pollingFixes = true;
     try {
+      if (!this.fixNewest) {
+        await this.loadFixes(generation);
+        return;
+      }
       const fresh = await this.pullNewer(
         this.fixChannelId,
         this.fixNewest,
@@ -1360,7 +1395,15 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
-  private async send(raw: string, targetIds: string[], betaFix: boolean): Promise<void> {
+  private async send(
+    raw: string,
+    targetIds: string[],
+    betaFix: boolean,
+    dialogRaw: string | null,
+    publish: boolean,
+    release: boolean,
+    thanks: boolean,
+  ): Promise<void> {
     const text = raw.trim();
     if (!text || !this.session) {
       this.post({ type: 'sendResult', accepted: false });
@@ -1386,7 +1429,12 @@ class BetaSession implements vscode.Disposable {
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
     const discordBody = face ? text : `${nick}\n${text}`;
     if (betaFix) {
-      await this.sendBetaFix(text, ids, nick);
+      const dialog = dialogPayload(dialogRaw);
+      if (!dialog.ok) {
+        this.post({ type: 'sendResult', accepted: false, notice: dialog.notice });
+        return;
+      }
+      await this.sendBetaFix(text, ids, nick, dialog.text, publish, release, thanks);
       return;
     }
     let failed = false;
@@ -1412,13 +1460,21 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
-  private async sendBetaFix(text: string, ids: string[], nick: string): Promise<void> {
+  private async sendBetaFix(
+    text: string,
+    ids: string[],
+    nick: string,
+    dialog: string | null,
+    publish: boolean,
+    release: boolean,
+    thanks: boolean,
+  ): Promise<void> {
     const reportIds = this.reportIds(ids);
     if (!reportIds) {
       this.post({ type: 'sendResult', accepted: false, notice: NO_REPORT_ID });
       return;
     }
-    const saved = await this.saveBetaFix(text, ids, reportIds);
+    const saved = await this.saveBetaFix(text, ids, reportIds, dialog, publish, release, thanks);
     if (this.disposed) {
       return;
     }
@@ -1428,7 +1484,17 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'sendResult', accepted: false, notice: SEND_ERROR });
       return;
     }
-    const delivered = await this.publishRelease(text, ids, nick, reportIds);
+    const delivered = await this.publishRelease(
+      text,
+      ids,
+      nick,
+      reportIds,
+      dialog,
+      saved.fixId,
+      publish,
+      release,
+      thanks,
+    );
     if (this.disposed) {
       return;
     }
@@ -1439,7 +1505,17 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
-  private async publishRelease(text: string, ids: string[], nick: string, reportIds: string[]): Promise<boolean> {
+  private async publishRelease(
+    text: string,
+    ids: string[],
+    nick: string,
+    reportIds: string[],
+    dialog: string | null,
+    fixId: number,
+    enabled: boolean,
+    release: boolean,
+    thanks: boolean,
+  ): Promise<boolean> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     const fixChannel = project?.id_channel_fix || this.fixChannelId;
@@ -1457,12 +1533,20 @@ class BetaSession implements vscode.Disposable {
       categories: this.releaseCategories(ids),
       reportIds,
       n: current + 1,
+      dialog: dialog ?? undefined,
+      fixId,
+      enabled,
+      release,
+      thanks,
     });
     const posted = await this.deliver(fixChannel, text, '', embed);
     if (!posted) {
       return false;
     }
     this.rememberGuild(posted.guildId);
+    if (!this.disposed) {
+      this.showPostedFix(posted.chip);
+    }
     const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
     const link = messageUrl(guild, posted.channelId, posted.id);
     if (!link) {
@@ -1509,7 +1593,11 @@ class BetaSession implements vscode.Disposable {
     text: string,
     ids: string[],
     reportIds: string[],
-  ): Promise<{ ok: true } | { ok: false; detail: string }> {
+    dialog: string | null,
+    enabled: boolean,
+    release: boolean,
+    thanks: boolean,
+  ): Promise<{ ok: true; fixId: number } | { ok: false; detail: string }> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     if (!session || !project || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
@@ -1521,6 +1609,89 @@ class BetaSession implements vscode.Disposable {
       id_project: project.id_project,
       reply_to_id_message: ids,
       reportIds,
+      dialog,
+      enabled,
+      release,
+      thanks,
+    });
+  }
+
+  private async setEnabled(messageId: string, fixId: number, enabled: boolean, webhook: boolean): Promise<void> {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    const channel = project?.id_channel_fix || this.fixChannelId;
+    if (!channel || !/^[a-f0-9]{64}$/.test(this.adminHash) || !Number.isSafeInteger(fixId) || fixId < 1) {
+      this.post({ type: 'enabledResult', id: messageId, ok: false, notice: PUBLISH_FAILED });
+      return;
+    }
+    const saved = await setBetaFixEnabled(this.key, this.adminHash, fixId, enabled);
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      this.post({ type: 'enabledResult', id: messageId, ok: false, notice: PUBLISH_FAILED });
+      return;
+    }
+    const patched = await patchReleaseEnabled(this.token, channel, messageId, enabled, this.hooks[channel], webhook);
+    if (this.disposed) {
+      return;
+    }
+    if (patched) {
+      this.post({ type: 'enabledResult', id: messageId, ok: true, enabled });
+      return;
+    }
+    const reverted = await setBetaFixEnabled(this.key, this.adminHash, fixId, !enabled);
+    if (this.disposed) {
+      return;
+    }
+    this.post({
+      type: 'enabledResult',
+      id: messageId,
+      ok: false,
+      notice: reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT,
+    });
+  }
+
+  private async setFlag(
+    messageId: string,
+    fixId: number,
+    field: 'release' | 'thanks',
+    value: boolean,
+    webhook: boolean,
+  ): Promise<void> {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    const channel = project?.id_channel_fix || this.fixChannelId;
+    if (!channel || !/^[a-f0-9]{64}$/.test(this.adminHash) || !Number.isSafeInteger(fixId) || fixId < 1) {
+      this.post({ type: 'flagResult', id: messageId, field, ok: false, notice: FLAG_FAILED });
+      return;
+    }
+    const saved = await setBetaFixFlag(this.key, this.adminHash, fixId, field, value);
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      this.post({ type: 'flagResult', id: messageId, field, ok: false, notice: FLAG_FAILED });
+      return;
+    }
+    const patched = await patchReleaseFlag(this.token, channel, messageId, field, value, this.hooks[channel], webhook);
+    if (this.disposed) {
+      return;
+    }
+    if (patched) {
+      this.post({ type: 'flagResult', id: messageId, field, ok: true, value });
+      return;
+    }
+    const reverted = await setBetaFixFlag(this.key, this.adminHash, fixId, field, !value);
+    if (this.disposed) {
+      return;
+    }
+    this.post({
+      type: 'flagResult',
+      id: messageId,
+      field,
+      ok: false,
+      notice: reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT,
     });
   }
 
@@ -1702,6 +1873,26 @@ class BetaSession implements vscode.Disposable {
       return '';
     }
     return face.avatar;
+  }
+
+  /** Puts a release just written to id_channel_fix on the release page, including when that page was empty. */
+  private showPostedFix(chip: Chip | undefined): void {
+    if (!chip) {
+      void this.loadFixes(this.pollGeneration);
+      return;
+    }
+    const painted = this.paintChip(chip);
+    if (newerId(painted.id, this.fixNewest) === painted.id) {
+      this.fixNewest = painted.id;
+    }
+    const index = this.fixChips.findIndex((item) => item.id === painted.id);
+    if (index >= 0) {
+      this.fixChips[index] = painted;
+      this.postFix(this.fixChips, 'replace', this.fixHasMore);
+      return;
+    }
+    this.fixChips.push(painted);
+    this.postFix([painted], 'append', this.fixHasMore);
   }
 
   private placeChip(chip: Chip): void {
@@ -1937,11 +2128,37 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <form id="bf-talk" class="bf-talk" hidden>
         <div class="bf-talk-source">
           <div id="bf-talk-targets" class="bf-talk-targets" hidden></div>
-          <label class="bf-talk-switch">
-            <span class="bf-talk-switch-name">BetaFix</span>
-            <input id="bf-talk-fix" type="checkbox" />
-            <span class="bf-talk-switch-ui" aria-hidden="true"></span>
-          </label>
+          <div class="bf-talk-switches">
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">BetaFix</span>
+              <input id="bf-talk-fix" type="checkbox" />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span id="bf-talk-release-name" class="bf-talk-switch-name">В работе</span>
+              <input id="bf-talk-release" type="checkbox" disabled />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">Благодарность</span>
+              <input id="bf-talk-thanks" type="checkbox" checked disabled />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">Диалог</span>
+              <input id="bf-talk-dialog" type="checkbox" disabled />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">Публикация</span>
+              <input id="bf-talk-publish" type="checkbox" disabled />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+        <div id="bf-talk-dialog-field" class="bf-talk-field" hidden>
+          <textarea id="bf-talk-dialog-input" rows="1"></textarea>
+          <div id="bf-talk-dialog-bar" class="bf-overlay" hidden><div id="bf-talk-dialog-thumb" class="bf-overlay-thumb"></div></div>
         </div>
         <div class="bf-talk-row">
           <div class="bf-talk-field">
@@ -1995,6 +2212,22 @@ function stringList(value: unknown): string[] {
     return [];
   }
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function dialogPayload(
+  raw: string | null,
+): { ok: true; text: string | null } | { ok: false; notice: string } {
+  if (raw === null) {
+    return { ok: true, text: null };
+  }
+  const text = raw.trim();
+  if (!text) {
+    return { ok: false, notice: DIALOG_EMPTY };
+  }
+  if (text.length > 1024) {
+    return { ok: false, notice: DIALOG_LONG };
+  }
+  return { ok: true, text };
 }
 
 function uniqueIds(ids: string[]): string[] {

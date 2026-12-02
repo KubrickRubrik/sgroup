@@ -63,6 +63,15 @@
   const talkForm = document.getElementById('bf-talk');
   const talkTargets = document.getElementById('bf-talk-targets');
   const talkFix = document.getElementById('bf-talk-fix');
+  const talkRelease = document.getElementById('bf-talk-release');
+  const talkReleaseName = document.getElementById('bf-talk-release-name');
+  const talkThanks = document.getElementById('bf-talk-thanks');
+  const talkDialog = document.getElementById('bf-talk-dialog');
+  const talkPublish = document.getElementById('bf-talk-publish');
+  const talkDialogField = document.getElementById('bf-talk-dialog-field');
+  const talkDialogInput = document.getElementById('bf-talk-dialog-input');
+  const talkDialogBar = document.getElementById('bf-talk-dialog-bar');
+  const talkDialogThumb = document.getElementById('bf-talk-dialog-thumb');
   const talkInput = document.getElementById('bf-talk-input');
   const talkBar = document.getElementById('bf-talk-bar');
   const talkThumb = document.getElementById('bf-talk-thumb');
@@ -73,8 +82,11 @@
   /** Path from extensions/syn3/assets/var-fill.svg — error chip avatar. */
   const VAR_FILL =
     'M21.5 6.5V17.5L12 23L2.5 17.5V6.5L12 1L21.5 6.5ZM12 10C10.8954 10 10 10.8954 10 12C10 13.1046 10.8954 14 12 14C13.1046 14 14 13.1046 14 12C14 10.8954 13.1046 10 12 10Z';
-  /** Path from extensions/syn3/assets/bolt.svg — suggestion chip avatar. */
+  /** Path from extensions/syn3/assets/bolt.svg — suggestion chip avatar and release flag. */
   const BOLT = 'M13 10H20L11 23V14H4L13 1V10Z';
+  /** Path from extensions/syn3/assets/like-fill.svg — thanks flag. */
+  const LIKE_FILL =
+    'M2 8.99997H5V21H2C1.44772 21 1 20.5523 1 20V9.99997C1 9.44769 1.44772 8.99997 2 8.99997ZM7.29289 7.70708L13.6934 1.30661C13.8693 1.13066 14.1479 1.11087 14.3469 1.26016L15.1995 1.8996C15.6842 2.26312 15.9026 2.88253 15.7531 3.46966L14.5998 7.99997H21C22.1046 7.99997 23 8.8954 23 9.99997V12.1043C23 12.3656 22.9488 12.6243 22.8494 12.8658L19.755 20.3807C19.6007 20.7554 19.2355 21 18.8303 21H8C7.44772 21 7 20.5523 7 20V8.41419C7 8.14897 7.10536 7.89462 7.29289 7.70708Z';
   const ARROW_UP =
     'M12 4.83582L5.79291 11.0429L7.20712 12.4571L12 7.66424L16.7929 12.4571L18.2071 11.0429L12 4.83582ZM12 10.4857L5.79291 16.6928L7.20712 18.107L12 13.3141L16.7929 18.107L18.2071 16.6928L12 10.4857Z';
   const BRANCH = 18;
@@ -127,6 +139,8 @@
     'M12.8659 3.00017L22.3922 19.5002C22.6684 19.9785 22.5045 20.5901 22.0262 20.8662C21.8742 20.954 21.7017 21.0002 21.5262 21.0002H2.47363C1.92135 21.0002 1.47363 20.5525 1.47363 20.0002C1.47363 19.8246 1.51984 19.6522 1.60761 19.5002L11.1339 3.00017C11.41 2.52187 12.0216 2.358 12.4999 2.63414C12.6519 2.72191 12.7782 2.84815 12.8659 3.00017ZM4.20568 19.0002H19.7941L11.9999 5.50017L4.20568 19.0002ZM10.9999 16.0002H12.9999V18.0002H10.9999V16.0002ZM10.9999 9.00017H12.9999V14.0002H10.9999V9.00017Z';
   const NOTICE_INFO =
     'M9.9997 15.1709L19.1921 5.97852L20.6063 7.39273L9.9997 17.9993L3.63574 11.6354L5.04996 10.2212L9.9997 15.1709Z';
+  const CHECK_DOUBLE =
+    'M11.602 13.7599L13.014 15.1719L21.4795 6.7063L22.8938 8.12051L13.014 18.0003L6.65 11.6363L8.06421 10.2221L10.189 12.3469L11.602 13.7599ZM11.6037 10.9322L16.5563 5.97949L17.9666 7.38977L13.014 12.3424L11.6037 10.9322ZM8.77698 16.5873L7.36396 18.0003L1 11.6363L2.41421 10.2221L3.82723 11.6352L3.82604 11.6363L8.77698 16.5873Z';
   const CHAT_ICON =
     'M5.76282 17H20V5H4V18.3851L5.76282 17ZM6.45455 19L2 22.5V4C2 3.44772 2.44772 3 3 3H21C21.5523 3 22 3.44772 22 4V18C22 18.5523 21.5523 19 21 19H6.45455Z';
   const SEND_ICON =
@@ -863,8 +877,16 @@
       event.stopPropagation();
       node.classList.toggle('is-open');
       updateBar();
+      updateFixesBar();
     });
     return node;
+  }
+
+  function releaseBubble(kind, text) {
+    const bubble = document.createElement('div');
+    bubble.className = kind === 'dialog' ? 'release-dialog' : 'release-reply';
+    bubble.append(clampButton('release-bubble-text', text));
+    return bubble;
   }
 
   function releaseElement(chip) {
@@ -912,8 +934,26 @@
       name.textContent = shownName;
       head.append(name);
     }
-    main.append(head);
-    if (chip.text) {
+    const line = document.createElement('div');
+    line.className = 'release-line';
+    line.append(head);
+    if (release.fixId >= 1 && (release.release === true || release.release === false)) {
+      line.append(releaseFlagButton(chip, release, 'release'));
+    }
+    if (release.fixId >= 1 && (release.thanks === true || release.thanks === false)) {
+      line.append(releaseFlagButton(chip, release, 'thanks'));
+    }
+    if (release.fixId >= 1 && (release.enabled === true || release.enabled === false)) {
+      line.append(releasePublishButton(chip, release));
+    }
+    main.append(line);
+    const dialog = typeof release.dialog === 'string' ? release.dialog.trim() : '';
+    if (dialog) {
+      main.append(releaseBubble('dialog', dialog));
+      if (chip.text) {
+        main.append(releaseBubble('reply', chip.text));
+      }
+    } else if (chip.text) {
       main.append(clampButton('quote', chip.text));
     }
     const reports = Array.isArray(release.reports) ? release.reports : [];
@@ -935,6 +975,101 @@
       bindTalkThread(row, chip.id);
     }
     return row;
+  }
+
+  function releaseFlagButton(chip, release, field) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'release-flag ' + (field === 'release' ? 'is-bolt' : 'is-like') + (release[field] === true ? ' is-on' : '');
+    button.dataset.field = field;
+    paintFlag(button, false);
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (button.classList.contains('is-busy')) {
+        return;
+      }
+      const next = !button.classList.contains('is-on');
+      paintFlag(button, true);
+      vscode.postMessage({
+        type: 'setFlag',
+        id: chip.id,
+        fixId: release.fixId,
+        field: field,
+        value: next,
+        webhook: release.webhook === true,
+      });
+    });
+    return button;
+  }
+
+  function paintFlag(button, busy) {
+    button.classList.toggle('is-busy', busy);
+    button.disabled = busy;
+    button.setAttribute('aria-busy', busy ? 'true' : 'false');
+    const on = button.classList.contains('is-on');
+    const field = button.dataset.field;
+    const label = field === 'release' ? (busy ? 'Релиз' : on ? 'В обновлении' : 'В работе') : 'Благодарность';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    if (busy) {
+      const spin = document.createElement('span');
+      spin.className = 'spinner';
+      button.replaceChildren(spin);
+      return;
+    }
+    const icon = svg('0 0 24 24', '16', '16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', field === 'release' ? BOLT : LIKE_FILL);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    button.replaceChildren(icon);
+  }
+
+  function releasePublishButton(chip, release) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'release-publish' + (release.enabled === true ? ' is-on' : '');
+    paintPublish(button, false);
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (button.classList.contains('is-busy')) {
+        return;
+      }
+      const next = !button.classList.contains('is-on');
+      paintPublish(button, true);
+      vscode.postMessage({
+        type: 'setEnabled',
+        id: chip.id,
+        fixId: release.fixId,
+        enabled: next,
+        webhook: release.webhook === true,
+      });
+    });
+    return button;
+  }
+
+  function paintPublish(button, busy) {
+    button.classList.toggle('is-busy', busy);
+    button.disabled = busy;
+    button.setAttribute('aria-busy', busy ? 'true' : 'false');
+    const on = button.classList.contains('is-on');
+    const label = busy ? 'Публикация' : on ? 'Снять публикацию' : 'Опубликовать';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    if (busy) {
+      const spin = document.createElement('span');
+      spin.className = 'spinner';
+      button.replaceChildren(spin);
+      return;
+    }
+    const icon = svg('0 0 24 24', '16', '16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', CHECK_DOUBLE);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    button.replaceChildren(icon);
   }
 
   function releaseReports(reports) {
@@ -1392,17 +1527,29 @@
       event.preventDefault();
       event.stopPropagation();
       const kind = tone === 'idea' || tone === 'talk' ? tone : 'error';
+      const dialogOn = !!(talkDialog && talkDialog.checked);
+      let dialogAction = 'replace';
       if (event.ctrlKey || event.metaKey) {
         const index = replyTargets.findIndex((item) => item.id === id);
         if (index >= 0) {
           replyTargets.splice(index, 1);
+          dialogAction = 'remove';
         } else {
           replyTargets.push({ id: id, tone: kind, n: nextTargetNumber(kind) });
+          dialogAction = 'add';
         }
       } else {
         replyTargets = [{ id: id, tone: kind, n: 1 }];
       }
       paintTargets();
+      if (dialogOn && dialogAllowed()) {
+        if (dialogAction === 'add') {
+          appendDialog(id);
+        } else if (dialogAction === 'replace') {
+          fillDialog();
+        }
+      }
+      syncDialogAvailability();
     });
     return button;
   }
@@ -1477,6 +1624,7 @@
       event.stopPropagation();
       replyTargets = replyTargets.filter((item) => item.id !== id);
       paintTargets();
+      syncDialogAvailability();
     });
     return button;
   }
@@ -1525,6 +1673,7 @@
   function pruneTargets() {
     replyTargets = replyTargets.filter((item) => channelNode(item.id));
     paintTargets();
+    syncDialogAvailability();
   }
 
   function syncTalk() {
@@ -1556,19 +1705,123 @@
     talkSend.dataset.icon = mode;
   }
 
-  function resizeTalk() {
-    if (!talkInput || !talkBar || !talkThumb) {
+  function reportQuote(id) {
+    const node = channelNode(id);
+    if (!node || !node.classList.contains('report')) {
+      return '';
+    }
+    const quote = node.querySelector('.quote');
+    return quote ? quote.textContent.trim() : '';
+  }
+
+  function dialogAllowed() {
+    return (
+      !!(talkFix && talkFix.checked) &&
+      replyTargets.length > 0 &&
+      replyTargets.every((item) => reportQuote(item.id).length > 0)
+    );
+  }
+
+  function fillDialog() {
+    if (!talkDialogInput) {
+      return;
+    }
+    talkDialogInput.value = replyTargets
+      .map((item) => reportQuote(item.id))
+      .filter((quote) => quote.length > 0)
+      .join('\n\n');
+    resizeDialog();
+  }
+
+  function appendDialog(id) {
+    if (!talkDialogInput) {
+      return;
+    }
+    const quote = reportQuote(id);
+    if (!quote) {
+      return;
+    }
+    const current = talkDialogInput.value.replace(/\s+$/, '');
+    talkDialogInput.value = current ? current + '\n\n' + quote : quote;
+    resizeDialog();
+  }
+
+  function syncDialogAvailability() {
+    syncPublishAvailability();
+    syncFlagAvailability();
+    if (!talkDialog) {
+      return;
+    }
+    const allowed = dialogAllowed();
+    talkDialog.disabled = !allowed;
+    if (!allowed) {
+      talkDialog.checked = false;
+    }
+    const on = talkDialog.checked && !talkDialog.disabled;
+    if (talkDialogField) {
+      talkDialogField.hidden = !on;
+    }
+    if (on) {
+      resizeDialog();
+    }
+  }
+
+  function syncPublishAvailability() {
+    if (!talkPublish) {
+      return;
+    }
+    const allowed = !!(talkFix && talkFix.checked);
+    talkPublish.disabled = !allowed;
+    if (!allowed) {
+      talkPublish.checked = false;
+    }
+  }
+
+  function syncFlagAvailability() {
+    const allowed = !!(talkFix && talkFix.checked);
+    if (talkRelease) {
+      talkRelease.disabled = !allowed;
+      if (!allowed) {
+        talkRelease.checked = false;
+      }
+    }
+    if (talkThanks) {
+      talkThanks.disabled = !allowed;
+      if (!allowed) {
+        talkThanks.checked = true;
+      }
+    }
+    paintReleaseName();
+  }
+
+  function paintReleaseName() {
+    if (!talkReleaseName) {
+      return;
+    }
+    talkReleaseName.textContent = talkRelease && talkRelease.checked ? 'В обновлении' : 'В работе';
+  }
+
+  function resizeField(input, bar, thumb) {
+    if (!input || !bar || !thumb) {
       return;
     }
     const line = 18;
     const pad = 12;
     const max = line * 6 + pad;
-    talkInput.style.height = 'auto';
-    const full = talkInput.scrollHeight;
+    input.style.height = 'auto';
+    const full = input.scrollHeight;
     const over = full > max + 1;
-    talkInput.style.height = Math.max(30, over ? max : full) + 'px';
-    talkInput.style.overflowY = over ? 'auto' : 'hidden';
-    updateOverlay(talkInput, talkBar, talkThumb);
+    input.style.height = Math.max(30, over ? max : full) + 'px';
+    input.style.overflowY = over ? 'auto' : 'hidden';
+    updateOverlay(input, bar, thumb);
+  }
+
+  function resizeTalk() {
+    resizeField(talkInput, talkBar, talkThumb);
+  }
+
+  function resizeDialog() {
+    resizeField(talkDialogInput, talkDialogBar, talkDialogThumb);
   }
 
   function clearTalk() {
@@ -1576,13 +1829,31 @@
     if (talkInput) {
       talkInput.value = '';
     }
+    if (talkDialogInput) {
+      talkDialogInput.value = '';
+    }
     paintTargets();
+    syncDialogAvailability();
     syncTalk();
   }
 
   function sendTalk() {
     if (talkBusy || !talkInput || !talkInput.value.trim()) {
       return;
+    }
+    const dialogOn = !!(talkDialog && talkDialog.checked && !talkDialog.disabled);
+    let dialog = null;
+    if (dialogOn) {
+      const quote = talkDialogInput ? talkDialogInput.value.trim() : '';
+      if (!quote) {
+        showNotice('Для диалога требуется исходный текст', 'error');
+        return;
+      }
+      if (quote.length > 1024) {
+        showNotice('Текст диалога длиннее 1024 символов', 'error');
+        return;
+      }
+      dialog = quote;
     }
     talkBusy = true;
     syncTalk();
@@ -1591,6 +1862,10 @@
       text: talkInput.value,
       targetIds: replyTargets.map((item) => item.id),
       betaFix: !!(talkFix && talkFix.checked),
+      publish: !!(talkPublish && talkPublish.checked && !talkPublish.disabled),
+      release: !!(talkRelease && talkRelease.checked && !talkRelease.disabled),
+      thanks: !!(talkThanks && talkThanks.checked && !talkThanks.disabled),
+      dialog: dialog,
     });
   }
 
@@ -1902,10 +2177,19 @@
     return {
       n: Number.isInteger(value.n) && value.n >= 1 ? value.n : 0,
       ownerName: typeof value.ownerName === 'string' ? value.ownerName : '',
+      dialog: typeof value.dialog === 'string' ? value.dialog.trim() : '',
+      fixId: Number.isSafeInteger(value.fixId) && value.fixId >= 1 ? value.fixId : 0,
+      enabled: flagOf(value.enabled),
+      release: flagOf(value.release),
+      thanks: flagOf(value.thanks),
       categories,
       reports,
       webhook: value.webhook === true,
     };
+  }
+
+  function flagOf(value) {
+    return value === true ? true : value === false ? false : null;
   }
 
   function takeReplies(raw) {
@@ -2662,7 +2946,26 @@
     event.preventDefault();
     sendTalk();
   });
+  talkFix?.addEventListener('change', () => {
+    syncDialogAvailability();
+  });
+  talkRelease?.addEventListener('change', () => {
+    paintReleaseName();
+  });
+  talkDialog?.addEventListener('change', () => {
+    if (talkDialog.checked && dialogAllowed()) {
+      fillDialog();
+    }
+    syncDialogAvailability();
+  });
+  talkDialogInput?.addEventListener('input', () => resizeDialog());
+  talkDialogInput?.addEventListener('scroll', () => {
+    if (talkDialogInput && talkDialogBar && talkDialogThumb) {
+      updateOverlay(talkDialogInput, talkDialogBar, talkDialogThumb);
+    }
+  });
   syncTalk();
+  syncDialogAvailability();
 
   profileList.addEventListener('scroll', () => updateOverlay(profileList, profileBar, profileThumb));
   projectList.addEventListener('scroll', () => updateOverlay(projectList, projectBar, projectThumb));
@@ -2840,6 +3143,39 @@
         message.ok === true ? 'ID Report скопирован' : 'Не удалось скопировать ID Report',
         message.ok === true ? 'info' : 'error',
       );
+      return;
+    }
+    if (message.type === 'flagResult' && typeof message.id === 'string') {
+      const row = fixesChips
+        ? fixesChips.querySelector(':scope > .talk[data-id="' + cssEscape(message.id) + '"]')
+        : null;
+      const field = message.field === 'release' || message.field === 'thanks' ? message.field : '';
+      const button = row && field ? row.querySelector('.release-flag[data-field="' + field + '"]') : null;
+      if (button) {
+        if (message.ok === true) {
+          button.classList.toggle('is-on', message.value === true);
+        }
+        paintFlag(button, false);
+      }
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
+      return;
+    }
+    if (message.type === 'enabledResult' && typeof message.id === 'string') {
+      const row = fixesChips
+        ? fixesChips.querySelector(':scope > .talk[data-id="' + cssEscape(message.id) + '"]')
+        : null;
+      const button = row ? row.querySelector('.release-publish') : null;
+      if (button) {
+        if (message.ok === true) {
+          button.classList.toggle('is-on', message.enabled === true);
+        }
+        paintPublish(button, false);
+      }
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
       return;
     }
     if (message.type === 'sendResult') {

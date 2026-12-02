@@ -20,6 +20,16 @@ export interface ReleaseFix {
   reports: ReleaseReport[];
   /** Discord message was sent by the face webhook and has an author name. */
   webhook: boolean;
+  /** Quoted report text stored in the embed field `dialog`. Empty when the fix has no dialog. */
+  dialog: string;
+  /** Row id from `beta_feedback_fixes`. Zero when the embed has no `fix_id`. */
+  fixId: number;
+  /** Publication flag from the embed. Null when the field is absent. */
+  enabled: boolean | null;
+  /** Release flag from the embed field `release`. Null when the field is absent. */
+  release: boolean | null;
+  /** Thanks flag from the embed field `thanks`. Null when the field is absent. */
+  thanks: boolean | null;
 }
 
 export interface DiscordEmbed {
@@ -158,26 +168,39 @@ export function releaseEmbed(input: {
   categories: Array<'error' | 'idea' | 'talk'>;
   reportIds: string[];
   n: number;
+  dialog?: string;
+  fixId: number;
+  enabled: boolean;
+  release: boolean;
+  thanks: boolean;
 }): DiscordEmbed {
+  const fields: DiscordEmbed['fields'] = [
+    { name: 'Owner', value: JSON.stringify({ id: input.ownerId, nickname: input.ownerName }) },
+    { name: 'MessageID', value: JSON.stringify(input.messageIds) },
+    { name: 'category', value: JSON.stringify(input.categories) },
+    {
+      name: 'Report',
+      value: JSON.stringify(
+        input.reportIds.map((reportId) => ({
+          report_id: reportId,
+          user_id: '',
+          nickname: '',
+          alias: '',
+        })),
+      ),
+    },
+    { name: 'n', value: JSON.stringify(input.n) },
+    { name: 'fix_id', value: JSON.stringify(input.fixId) },
+    { name: 'enabled', value: JSON.stringify(input.enabled) },
+    { name: 'release', value: JSON.stringify(input.release) },
+    { name: 'thanks', value: JSON.stringify(input.thanks) },
+  ];
+  if (input.dialog) {
+    fields.push({ name: 'dialog', value: input.dialog });
+  }
   return {
     title: RELEASE_TITLE,
-    fields: [
-      { name: 'Owner', value: JSON.stringify({ id: input.ownerId, nickname: input.ownerName }) },
-      { name: 'MessageID', value: JSON.stringify(input.messageIds) },
-      { name: 'category', value: JSON.stringify(input.categories) },
-      {
-        name: 'Report',
-        value: JSON.stringify(
-          input.reportIds.map((reportId) => ({
-            report_id: reportId,
-            user_id: '',
-            nickname: '',
-            alias: '',
-          })),
-        ),
-      },
-      { name: 'n', value: JSON.stringify(input.n) },
-    ],
+    fields,
   };
 }
 
@@ -1297,9 +1320,170 @@ export async function readMessage(
   return { name: reply.name, avatar: reply.avatar, text: reply.text };
 }
 
+export async function patchReleaseEnabled(
+  token: string,
+  channelId: string,
+  messageId: string,
+  enabled: boolean,
+  known: DiscordHook | undefined,
+  webhook: boolean,
+): Promise<boolean> {
+  return patchReleaseBool(token, channelId, messageId, 'enabled', enabled, known, webhook, true);
+}
+
+export async function patchReleaseFlag(
+  token: string,
+  channelId: string,
+  messageId: string,
+  field: 'release' | 'thanks',
+  value: boolean,
+  known: DiscordHook | undefined,
+  webhook: boolean,
+): Promise<boolean> {
+  if (field !== 'release' && field !== 'thanks') {
+    return false;
+  }
+  return patchReleaseBool(token, channelId, messageId, field, value, known, webhook, false);
+}
+
+async function patchReleaseBool(
+  token: string,
+  channelId: string,
+  messageId: string,
+  field: string,
+  value: boolean,
+  known: DiscordHook | undefined,
+  webhook: boolean,
+  createIfMissing: boolean,
+): Promise<boolean> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return false;
+  }
+  const body = await discordSend(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  const embeds = body ? embedsWithBool(body.embeds, field, value, createIfMissing) : undefined;
+  if (!embeds) {
+    return false;
+  }
+  if (webhook) {
+    const resolved = await resolveHook(token, channelId, known);
+    return resolved.hook ? patchWebhookEmbeds(resolved.hook, messageId, embeds) : false;
+  }
+  const patched = await discordSend(
+    token,
+    'PATCH',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+    { embeds },
+  );
+  return patched !== undefined;
+}
+
+async function patchWebhookEmbeds(
+  hook: DiscordHook,
+  messageId: string,
+  embeds: { title?: string; fields: { name: string; value: string }[] }[],
+): Promise<boolean> {
+  if (!snowflake(messageId) || !snowflake(hook.id) || !hook.token || /[\r\n\s]/.test(hook.token)) {
+    return false;
+  }
+  try {
+    const response = await fetch(
+      `${API}/webhooks/${encodeURIComponent(hook.id)}/${encodeURIComponent(hook.token)}/messages/${encodeURIComponent(messageId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ embeds }),
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
+    return response.status >= 200 && response.status < 300;
+  } catch {
+    return false;
+  }
+}
+
+function embedsWithBool(
+  value: unknown,
+  name: string,
+  boolValue: boolean,
+  createIfMissing: boolean,
+): { title?: string; fields: { name: string; value: string }[] }[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const embeds: { title?: string; fields: { name: string; value: string }[] }[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index];
+    if (typeof item !== 'object' || item === null) {
+      return undefined;
+    }
+    const row = item as { title?: unknown; fields?: unknown };
+    const fields = index === 0 ? fieldsWithBool(row.fields, name, boolValue, createIfMissing) : plainFields(row.fields);
+    if (!fields) {
+      return undefined;
+    }
+    const embed: { title?: string; fields: { name: string; value: string }[] } = { fields };
+    if (typeof row.title === 'string') {
+      embed.title = row.title;
+    }
+    embeds.push(embed);
+  }
+  return embeds;
+}
+
+function fieldsWithBool(
+  value: unknown,
+  name: string,
+  boolValue: boolean,
+  createIfMissing: boolean,
+): { name: string; value: string }[] | undefined {
+  const parsed = plainFields(value);
+  if (!parsed && !createIfMissing) {
+    return undefined;
+  }
+  const fields = parsed ?? [];
+  const want = normFieldName(name);
+  let seen = false;
+  const next = fields.map((field) => {
+    if (normFieldName(field.name) !== want) {
+      return field;
+    }
+    seen = true;
+    return { name, value: JSON.stringify(boolValue) };
+  });
+  if (!seen) {
+    if (!createIfMissing) {
+      return undefined;
+    }
+    next.push({ name, value: JSON.stringify(boolValue) });
+  }
+  return next;
+}
+
+function plainFields(value: unknown): { name: string; value: string }[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const fields: { name: string; value: string }[] = [];
+  for (const item of value) {
+    if (typeof item !== 'object' || item === null) {
+      continue;
+    }
+    const field = item as { name?: unknown; value?: unknown };
+    if (typeof field.name !== 'string' || typeof field.value !== 'string') {
+      continue;
+    }
+    fields.push({ name: field.name, value: field.value });
+  }
+  return fields;
+}
+
 async function discordSend(
   token: string,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PATCH',
   path: string,
   payload?: unknown,
 ): Promise<Record<string, unknown> | undefined> {
@@ -1318,7 +1502,7 @@ async function discordSend(
 
 async function discordCall(
   token: string,
-  method: 'GET' | 'POST' | 'DELETE',
+  method: 'GET' | 'POST' | 'DELETE' | 'PATCH',
   path: string,
   payload?: unknown,
 ): Promise<{ status: number; body: unknown } | undefined> {
@@ -1691,6 +1875,11 @@ function releaseChip(row: {
       categories: categoriesOf(parsedField(fields, 'category')),
       reports: releaseReportsOf(parsedField(fields, 'Report')),
       webhook,
+      dialog: fieldValue(fields, 'dialog'),
+      fixId: releaseNumberOf(parsedField(fields, 'fix_id')),
+      enabled: enabledOf(parsedField(fields, 'enabled')),
+      release: enabledOf(parsedField(fields, 'release')),
+      thanks: enabledOf(parsedField(fields, 'thanks')),
     },
   };
 }
@@ -1755,6 +1944,10 @@ function releaseNumberOf(value: unknown): number {
     return 0;
   }
   return parsed;
+}
+
+function enabledOf(value: unknown): boolean | null {
+  return value === true || value === false ? value : null;
 }
 
 function messageId(value: unknown): string {

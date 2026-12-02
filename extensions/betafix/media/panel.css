@@ -551,7 +551,8 @@ button.pill {
 }
 
 .quote.is-open,
-.talk-text.is-open {
+.talk-text.is-open,
+.release-bubble-text.is-open {
   display: block;
   -webkit-line-clamp: unset;
   line-clamp: unset;
@@ -600,6 +601,54 @@ button.pill {
   width: fit-content;
 }
 
+.release-line {
+  align-items: center;
+  align-self: flex-start;
+  display: flex;
+  gap: 8px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.release-flag,
+.release-publish {
+  align-items: center;
+  background: transparent;
+  border: 1px solid #8b9396;
+  border-radius: 50%;
+  color: #8b9396;
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  width: 28px;
+}
+
+.release-flag.is-bolt:not(.is-on) {
+  border-color: #ffc23d;
+  color: #ffc23d;
+}
+
+.release-flag.is-on,
+.release-publish.is-on {
+  border-color: #3dbe6a;
+  color: #3dbe6a;
+}
+
+.release-flag.is-busy,
+.release-publish.is-busy {
+  cursor: default;
+}
+
+.release-flag svg,
+.release-publish svg {
+  display: block;
+  height: 16px;
+  width: 16px;
+}
+
 .talk.is-release.is-idea:not(.is-error) > .body .release-head {
   background: #1a2e2c;
   border-color: #2f6f68;
@@ -616,6 +665,54 @@ button.pill {
 
 .talk.is-release.is-error.is-idea .follow.has-replies > .quote-wrap::before {
   background: linear-gradient(#f2554a, #37beb0);
+}
+
+.release-dialog,
+.release-reply {
+  box-sizing: border-box;
+  width: 300px;
+  border: 1px solid transparent;
+  padding: 8px 10px;
+}
+
+.release-dialog {
+  align-self: flex-start;
+  border-color: color-mix(in srgb, var(--thread, #8b9396) 28%, #9aa3a6);
+  border-radius: 6px 16px 16px 16px;
+  background: color-mix(in srgb, var(--thread, #8b9396) 20%, #2a3140);
+  padding: 10px 12px;
+}
+
+.release-reply {
+  align-self: flex-start;
+  margin-left: 80px;
+  border-color: #8b9396;
+  border-radius: 14px 14px 4px 14px;
+  background: #242a35;
+}
+
+.talk.is-release.is-error.is-idea .release-dialog {
+  border-color: transparent;
+  background:
+    linear-gradient(115deg, color-mix(in srgb, #f2554a 20%, #2a3140), color-mix(in srgb, #37beb0 20%, #2a3140)) padding-box,
+    linear-gradient(115deg, color-mix(in srgb, #f2554a 28%, #9aa3a6), color-mix(in srgb, #37beb0 28%, #9aa3a6)) border-box;
+}
+
+.release-bubble-text {
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  display: -webkit-box;
+  font: inherit;
+  font-size: calc(13px * var(--bf-quote, 1) * var(--bf-scale, 1));
+  -webkit-line-clamp: 6;
+  line-clamp: 6;
+  -webkit-box-orient: vertical;
+  line-height: 1.35;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  user-select: text;
+  -webkit-user-select: text;
+  white-space: pre-wrap;
 }
 
 .release-title {
@@ -1544,6 +1641,14 @@ button.pill {
   width: 12px;
 }
 
+.bf-talk-switches {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 10px;
+  margin-left: auto;
+}
+
 .bf-talk-switch {
   align-items: center;
   color: var(--vscode-foreground);
@@ -1552,9 +1657,13 @@ button.pill {
   flex: 0 0 auto;
   font-size: 12px;
   gap: 6px;
-  margin-left: auto;
   position: relative;
   user-select: none;
+}
+
+.bf-talk-switch:has(input:disabled) {
+  cursor: default;
+  opacity: 0.45;
 }
 
 .bf-talk-switch input {
@@ -1615,7 +1724,8 @@ button.pill {
   top: 4px;
 }
 
-#bf-talk-input {
+#bf-talk-input,
+#bf-talk-dialog-input {
   background: var(--vscode-input-background);
   border: none;
   border-radius: 8px;
@@ -1634,12 +1744,15 @@ button.pill {
   width: 100%;
 }
 
-#bf-talk-input::-webkit-scrollbar {
+#bf-talk-input::-webkit-scrollbar,
+#bf-talk-dialog-input::-webkit-scrollbar {
   display: none;
 }
 
 #bf-talk-input:focus,
-#bf-talk-input:focus-visible {
+#bf-talk-input:focus-visible,
+#bf-talk-dialog-input:focus,
+#bf-talk-dialog-input:focus-visible {
   outline: none;
 }
 

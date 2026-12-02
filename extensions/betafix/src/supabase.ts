@@ -31,6 +31,10 @@ export interface BetaFixInsert {
   id_project: number;
   reply_to_id_message: string[];
   reportIds: string[];
+  dialog: string | null;
+  enabled: boolean;
+  release: boolean;
+  thanks: boolean;
 }
 
 export interface AdminListItem {
@@ -165,7 +169,7 @@ export async function insertBetaFix(
   key: string,
   adminHash: string,
   row: BetaFixInsert,
-): Promise<{ ok: true } | { ok: false; detail: string }> {
+): Promise<{ ok: true; fixId: number } | { ok: false; detail: string }> {
   if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !row.text.trim()) {
     return { ok: false, detail: 'пустой ключ, хеш или текст' };
   }
@@ -176,14 +180,71 @@ export async function insertBetaFix(
     p_id_project: row.id_project,
     p_reply_to_id_message: ids,
     p_report_ids: row.reportIds,
+    p_dialog: row.dialog,
+    p_enabled: row.enabled,
+    p_release: row.release,
+    p_thanks: row.thanks,
+  });
+  const fixId = result.ok ? asInt(result.body) : undefined;
+  if (result.ok && fixId !== undefined && fixId >= 1) {
+    return { ok: true, fixId };
+  }
+  if (!result.ok) {
+    return {
+      ok: false,
+      detail: `HTTP ${result.status}, связей ${row.reportIds.length}: ${result.detail}`,
+    };
+  }
+  return { ok: false, detail: 'нет fix_id' };
+}
+
+export async function setBetaFixEnabled(
+  key: string,
+  adminHash: string,
+  fixId: number,
+  enabled: boolean,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !Number.isSafeInteger(fixId) || fixId < 1) {
+    return { ok: false, detail: 'пустой ключ, хеш или fix_id' };
+  }
+  const result = await write(key, '/rpc/set_beta_fix_enabled', {
+    p_key: adminHash,
+    p_fix_id: fixId,
+    p_enabled: enabled,
   });
   if (result.ok) {
     return { ok: true };
   }
-  return {
-    ok: false,
-    detail: `HTTP ${result.status}, связей ${row.reportIds.length}: ${result.detail}`,
-  };
+  return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
+}
+
+export async function setBetaFixFlag(
+  key: string,
+  adminHash: string,
+  fixId: number,
+  field: 'release' | 'thanks',
+  value: boolean,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(fixId) ||
+    fixId < 1 ||
+    (field !== 'release' && field !== 'thanks')
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, fix_id или поле' };
+  }
+  const result = await write(key, '/rpc/set_beta_fix_flag', {
+    p_key: adminHash,
+    p_fix_id: fixId,
+    p_field: field,
+    p_value: value,
+  });
+  if (result.ok) {
+    return { ok: true };
+  }
+  return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
 }
 
 function failureReason(status: number): 'rejected' | 'unavailable' {

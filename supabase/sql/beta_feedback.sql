@@ -1,5 +1,5 @@
 -- BetaFix: вход и правки через функции public.
--- anon вызывает только их. Таблицы ему не открыты.
+-- Права и политики таблиц скрипт не меняет.
 -- Секретного ключа в функции нет: право даёт хеш из beta_feedback_admin.key.
 -- Прямой INSERT/UPDATE/DELETE/TRUNCATE двух таблиц фикса триггер отклоняет,
 -- пока та же транзакция не прошла проверку хеша и связи с проектом.
@@ -293,12 +293,20 @@ begin
 end;
 $$;
 
+drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[]);
+drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text);
+drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text, boolean);
+
 create or replace function public.insert_beta_fix(
   p_key text,
   p_text text,
   p_id_project bigint,
   p_reply_to_id_message jsonb,
-  p_report_ids uuid[]
+  p_report_ids uuid[],
+  p_dialog text default null,
+  p_enabled boolean default false,
+  p_release boolean default false,
+  p_thanks boolean default true
 )
 returns bigint
 language plpgsql
@@ -309,8 +317,15 @@ declare
   v_profile bigint;
   v_fix_id bigint;
   v_text text := btrim(coalesce(p_text, ''));
+  v_dialog text := nullif(btrim(coalesce(p_dialog, '')), '');
 begin
   if v_text = '' or char_length(v_text) > 8000 or p_id_project is null then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  if v_dialog is not null and char_length(v_dialog) > 1024 then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  if p_enabled is null or p_release is null or p_thanks is null then
     raise exception 'bad payload' using errcode = '22023';
   end if;
   if p_reply_to_id_message is null or jsonb_typeof(p_reply_to_id_message) <> 'array' then
@@ -328,8 +343,8 @@ begin
     raise exception 'bad payload' using errcode = '22023';
   end if;
   v_profile := private.beta_begin_write(p_key, p_id_project);
-  insert into public.beta_feedback_fixes (text, id_profile, id_project, reply_to_id_message)
-  values (v_text, v_profile, p_id_project, p_reply_to_id_message)
+  insert into public.beta_feedback_fixes (text, id_profile, id_project, reply_to_id_message, dialog, enabled, release, thanks)
+  values (v_text, v_profile, p_id_project, p_reply_to_id_message, v_dialog, p_enabled, p_release, p_thanks)
   returning fix_id into v_fix_id;
   if coalesce(cardinality(p_report_ids), 0) > 0 then
     insert into public.beta_feedback_fixes_links (fix_id, report_id)
@@ -338,6 +353,71 @@ begin
     where report_id is not null;
   end if;
   return v_fix_id;
+end;
+$$;
+
+create or replace function public.set_beta_fix_enabled(
+  p_key text,
+  p_fix_id bigint,
+  p_enabled boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_project bigint;
+begin
+  if p_fix_id is null or p_enabled is null then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  select id_project into v_project
+  from public.beta_feedback_fixes
+  where fix_id = p_fix_id;
+  if v_project is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  perform private.beta_begin_write(p_key, v_project);
+  update public.beta_feedback_fixes
+  set enabled = p_enabled
+  where fix_id = p_fix_id;
+end;
+$$;
+
+create or replace function public.set_beta_fix_flag(
+  p_key text,
+  p_fix_id bigint,
+  p_field text,
+  p_value boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_project bigint;
+begin
+  if p_fix_id is null or p_value is null or p_field is null or (p_field <> 'release' and p_field <> 'thanks') then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  select id_project into v_project
+  from public.beta_feedback_fixes
+  where fix_id = p_fix_id;
+  if v_project is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  perform private.beta_begin_write(p_key, v_project);
+  if p_field = 'release' then
+    update public.beta_feedback_fixes
+    set release = p_value
+    where fix_id = p_fix_id;
+  else
+    update public.beta_feedback_fixes
+    set thanks = p_value
+    where fix_id = p_fix_id;
+  end if;
 end;
 $$;
 
@@ -507,10 +587,15 @@ end;
 $$;
 
 drop function if exists public.insert_beta_fix(text, bigint, bigint, jsonb, uuid[]);
+drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[]);
+drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text);
+drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text, boolean);
 
 revoke all on function public.load_beta_session(text) from public;
 revoke all on function public.list_beta_admins(text) from public;
-revoke all on function public.insert_beta_fix(text, text, bigint, jsonb, uuid[]) from public;
+revoke all on function public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text, boolean, boolean, boolean) from public;
+revoke all on function public.set_beta_fix_enabled(text, bigint, boolean) from public;
+revoke all on function public.set_beta_fix_flag(text, bigint, text, boolean) from public;
 revoke all on function public.update_beta_fix(text, bigint, text, jsonb, boolean) from public;
 revoke all on function public.delete_beta_fix(text, bigint) from public;
 revoke all on function public.insert_beta_fix_link(text, bigint, uuid) from public;
@@ -519,46 +604,17 @@ revoke all on function public.delete_beta_fix_link(text, bigint) from public;
 
 grant execute on function public.load_beta_session(text) to anon, authenticated, service_role;
 grant execute on function public.list_beta_admins(text) to anon, authenticated, service_role;
-grant execute on function public.insert_beta_fix(text, text, bigint, jsonb, uuid[]) to anon, authenticated, service_role;
+grant execute on function public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text, boolean, boolean, boolean) to anon, authenticated, service_role;
+grant execute on function public.set_beta_fix_enabled(text, bigint, boolean) to anon, authenticated, service_role;
+grant execute on function public.set_beta_fix_flag(text, bigint, text, boolean) to anon, authenticated, service_role;
 grant execute on function public.update_beta_fix(text, bigint, text, jsonb, boolean) to anon, authenticated, service_role;
 grant execute on function public.delete_beta_fix(text, bigint) to anon, authenticated, service_role;
 grant execute on function public.insert_beta_fix_link(text, bigint, uuid) to anon, authenticated, service_role;
 grant execute on function public.update_beta_fix_link(text, bigint, uuid) to anon, authenticated, service_role;
 grant execute on function public.delete_beta_fix_link(text, bigint) to anon, authenticated, service_role;
 
-revoke all on table
-  public.beta_feedback_admin,
-  public.beta_feedback_links,
-  public.beta_feedback_project,
-  public.beta_feedback_fixes,
-  public.beta_feedback_fixes_links
-from anon, authenticated;
-
-do $$
-declare
-  v_policy record;
-begin
-  for v_policy in
-    select policyname, tablename
-    from pg_policies
-    where schemaname = 'public'
-      and tablename in (
-        'beta_feedback_admin',
-        'beta_feedback_links',
-        'beta_feedback_project',
-        'beta_feedback_fixes',
-        'beta_feedback_fixes_links'
-      )
-  loop
-    execute format('drop policy %I on public.%I', v_policy.policyname, v_policy.tablename);
-  end loop;
-end;
-$$;
-
-alter table public.beta_feedback_admin enable row level security;
-alter table public.beta_feedback_links enable row level security;
-alter table public.beta_feedback_project enable row level security;
-alter table public.beta_feedback_fixes enable row level security;
-alter table public.beta_feedback_fixes_links enable row level security;
+alter table public.beta_feedback_fixes alter column enabled set default false;
+alter table public.beta_feedback_fixes alter column release set default false;
+alter table public.beta_feedback_fixes alter column thanks set default true;
 
 notify pgrst, 'reload schema';
