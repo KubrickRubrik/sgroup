@@ -1199,12 +1199,46 @@
     return follow;
   }
 
+  function parkChannelText(main, follow) {
+    const text = main.querySelector(':scope > .talk-text');
+    if (!text) {
+      return;
+    }
+    let wrap = follow.querySelector(':scope > .quote-wrap');
+    if (!wrap) {
+      wrap = document.createElement('div');
+      wrap.className = 'quote-wrap';
+      follow.prepend(wrap);
+    }
+    if (text.parentElement !== wrap) {
+      wrap.append(text);
+    }
+  }
+
+  function unparkChannelText(article) {
+    const main = article.querySelector(':scope > .body > .talk-main');
+    if (!main) {
+      return;
+    }
+    const follow = main.querySelector(':scope > .follow');
+    const text = follow && follow.querySelector(':scope > .quote-wrap > .talk-text');
+    if (!text || !follow) {
+      return;
+    }
+    main.insertBefore(text, follow);
+    const wrap = follow.querySelector(':scope > .quote-wrap');
+    if (wrap) {
+      wrap.remove();
+    }
+  }
+
   function closeThread(article) {
     const id = article.dataset.id;
     if (id) {
       opening.delete(id);
     }
     article.classList.remove('is-open');
+    unparkChannelText(article);
     const follow = article.querySelector('.follow');
     const quote = follow ? follow.querySelector('.quote') : null;
     const replies = article.querySelector('.replies');
@@ -1556,29 +1590,29 @@
 
   function paintTargets() {
     syncReplyMarks();
-    if (!talkTargets) {
-      return;
+    if (talkTargets) {
+      talkTargets.replaceChildren();
+      if (replyTargets.length === 0) {
+        talkTargets.hidden = true;
+      } else {
+        talkTargets.hidden = false;
+        if (replyTargets.length === 1) {
+          const target = replyTargets[0];
+          const lead = document.createElement('span');
+          lead.textContent = 'Отвечаем на';
+          talkTargets.append(lead, targetChip(target, KIND[target.tone].one));
+        } else {
+          const present = KIND_ORDER.filter((kind) => replyTargets.some((item) => item.tone === kind));
+          const lead = document.createElement('span');
+          lead.textContent = 'Отвечаем на ' + present.map((kind) => KIND[kind].many).join('/') + ':';
+          talkTargets.append(lead);
+          replyTargets.forEach((target) => {
+            talkTargets.append(targetChip(target, KIND[target.tone].item + '-' + target.n));
+          });
+        }
+      }
     }
-    talkTargets.replaceChildren();
-    if (replyTargets.length === 0) {
-      talkTargets.hidden = true;
-      return;
-    }
-    talkTargets.hidden = false;
-    if (replyTargets.length === 1) {
-      const target = replyTargets[0];
-      const lead = document.createElement('span');
-      lead.textContent = 'Отвечаем на';
-      talkTargets.append(lead, targetChip(target, KIND[target.tone].one));
-      return;
-    }
-    const present = KIND_ORDER.filter((kind) => replyTargets.some((item) => item.tone === kind));
-    const lead = document.createElement('span');
-    lead.textContent = 'Отвечаем на ' + present.map((kind) => KIND[kind].many).join('/') + ':';
-    talkTargets.append(lead);
-    replyTargets.forEach((target) => {
-      talkTargets.append(targetChip(target, KIND[target.tone].item + '-' + target.n));
-    });
+    syncFixAvailability();
   }
 
   function syncReplyMarks() {
@@ -1600,7 +1634,7 @@
 
   function targetChip(target, label) {
     const chip = document.createElement('span');
-    chip.className = 'bf-talk-chip';
+    chip.className = 'bf-talk-chip is-' + (target.tone === 'idea' || target.tone === 'talk' ? target.tone : 'error');
     chip.append(targetLink(label), targetClose(target.id));
     chip.addEventListener('click', (event) => {
       event.preventDefault();
@@ -1746,7 +1780,38 @@
     resizeDialog();
   }
 
+  function parentShowsReleaseFix(id) {
+    const node = channelNode(id);
+    return !!node && !!node.querySelector('.replies > .talk.is-fix');
+  }
+
+  function plainTalkSelected() {
+    return replyTargets.some((item) => {
+      if (item.tone !== 'talk') {
+        return false;
+      }
+      const node = channelNode(item.id);
+      return !node || !node.classList.contains('is-fix');
+    });
+  }
+
+  function syncFixAvailability() {
+    if (!talkFix) {
+      return;
+    }
+    const blocked = plainTalkSelected();
+    talkFix.disabled = blocked;
+    const label = talkFix.closest('label');
+    if (label) {
+      label.title = blocked ? 'Релизный фикс нельзя включить, пока в ответах есть обычное сообщение' : '';
+    }
+    if (blocked) {
+      talkFix.checked = false;
+    }
+  }
+
   function syncDialogAvailability() {
+    syncFixAvailability();
     syncPublishAvailability();
     syncFlagAvailability();
     if (!talkDialog) {
@@ -1801,13 +1866,13 @@
     talkReleaseName.textContent = talkRelease && talkRelease.checked ? 'В обновлении' : 'В работе';
   }
 
-  function resizeField(input, bar, thumb) {
+  function resizeField(input, bar, thumb, lines) {
     if (!input || !bar || !thumb) {
       return;
     }
     const line = 18;
     const pad = 12;
-    const max = line * 6 + pad;
+    const max = line * lines + pad;
     input.style.height = 'auto';
     const full = input.scrollHeight;
     const over = full > max + 1;
@@ -1817,11 +1882,11 @@
   }
 
   function resizeTalk() {
-    resizeField(talkInput, talkBar, talkThumb);
+    resizeField(talkInput, talkBar, talkThumb, 6);
   }
 
   function resizeDialog() {
-    resizeField(talkDialogInput, talkDialogBar, talkDialogThumb);
+    resizeField(talkDialogInput, talkDialogBar, talkDialogThumb, 8);
   }
 
   function clearTalk() {
@@ -1842,6 +1907,11 @@
       return;
     }
     const dialogOn = !!(talkDialog && talkDialog.checked && !talkDialog.disabled);
+    const releaseOn = !!(talkFix && talkFix.checked && !talkFix.disabled);
+    if (releaseOn && replyTargets.some((item) => parentShowsReleaseFix(item.id))) {
+      showNotice('Одному из сообщений в ответах уже сообщен релизный фикс', 'error');
+      return;
+    }
     let dialog = null;
     if (dialogOn) {
       const quote = talkDialogInput ? talkDialogInput.value.trim() : '';
@@ -1861,7 +1931,7 @@
       type: 'send',
       text: talkInput.value,
       targetIds: replyTargets.map((item) => item.id),
-      betaFix: !!(talkFix && talkFix.checked),
+      betaFix: !!(talkFix && talkFix.checked && !talkFix.disabled),
       publish: !!(talkPublish && talkPublish.checked && !talkPublish.disabled),
       release: !!(talkRelease && talkRelease.checked && !talkRelease.disabled),
       thanks: !!(talkThanks && talkThanks.checked && !talkThanks.disabled),
@@ -1942,6 +2012,9 @@
         main.append(follow);
       }
       follow.classList.add('is-open', 'has-replies');
+      if (!article.classList.contains('is-release')) {
+        parkChannelText(main, follow);
+      }
       article.classList.add('is-open');
       const chevron = article.querySelector('.chevron');
       if (chevron) {

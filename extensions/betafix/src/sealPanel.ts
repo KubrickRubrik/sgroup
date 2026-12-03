@@ -5,6 +5,7 @@ import { adminSeal } from './seal';
 export interface SealActions {
   copyMessages(from: string, to: string): Promise<string>;
   clearMessages(channel: string): Promise<string>;
+  clearTables(key: string, password: string): Promise<{ text: string; ok: boolean }>;
 }
 
 /** Calculator for the beta_feedback_admin.key cell. Nothing typed here is stored. */
@@ -93,6 +94,23 @@ export class BetaSeal implements vscode.Disposable {
       void this.panel.webview.postMessage({ type: 'clearResult', text });
       return;
     }
+    if (row.type === 'clearTables') {
+      const key = typeof row.key === 'string' ? row.key : '';
+      const password = typeof row.password === 'string' ? row.password : '';
+      const result = await this.actions.clearTables(key, password).catch(() => ({
+        text: 'Не удалось очистить.',
+        ok: false,
+      }));
+      if (!this.panel) {
+        return;
+      }
+      void this.panel.webview.postMessage({
+        type: 'clearTablesResult',
+        text: result.text,
+        ok: result.ok,
+      });
+      return;
+    }
     if (row.type === 'seal' && typeof row.key === 'string' && typeof row.password === 'string') {
       void this.panel.webview.postMessage({
         type: 'seal',
@@ -157,6 +175,8 @@ function html(): string {
     #discord { margin-top: 28px; }
     #discord h2 { margin-top: 28px; }
     #discord h2:first-child { margin-top: 0; }
+    #wipe { margin-top: 28px; }
+    #wipe h2 { margin-top: 0; }
     .discord-run {
       margin-top: 14px;
       padding: 6px 12px;
@@ -196,7 +216,7 @@ function html(): string {
     .auth-password input {
       padding-right: 28px;
     }
-    #password-toggle {
+    .password-toggle {
       position: absolute;
       top: 0;
       right: 0;
@@ -212,28 +232,29 @@ function html(): string {
       color: var(--vscode-descriptionForeground);
       cursor: pointer;
     }
-    #password-toggle:hover:not(:disabled) {
+    .password-toggle:hover:not(:disabled) {
       color: var(--vscode-foreground);
     }
-    #password-toggle .tool-icon {
+    .password-toggle:disabled { opacity: 0.6; cursor: default; }
+    .password-toggle .tool-icon {
       align-items: center;
       display: inline-flex;
       height: 16px;
       justify-content: center;
       width: 16px;
     }
-    #password-toggle .tool-icon svg {
+    .password-toggle .tool-icon svg {
       display: block;
       height: 16px;
       width: 16px;
     }
-    #password-toggle .tool-icon[data-mode='hide'] {
+    .password-toggle .tool-icon[data-mode='hide'] {
       display: none;
     }
-    #password-toggle.is-shown .tool-icon[data-mode='show'] {
+    .password-toggle.is-shown .tool-icon[data-mode='show'] {
       display: none;
     }
-    #password-toggle.is-shown .tool-icon[data-mode='hide'] {
+    .password-toggle.is-shown .tool-icon[data-mode='hide'] {
       display: inline-flex;
     }
     #seal {
@@ -262,7 +283,7 @@ function html(): string {
     <label for="password">Пароль</label>
     <div class="auth-password">
       <input id="password" type="password" spellcheck="false" autocomplete="off" />
-      <button id="password-toggle" type="button" title="Показать пароль" aria-label="Показать пароль" aria-pressed="false">${sealIcon(EYE, 'show')}${sealIcon(EYE_OFF, 'hide')}</button>
+      <button id="password-toggle" class="password-toggle" type="button" title="Показать пароль" aria-label="Показать пароль" aria-pressed="false">${sealIcon(EYE, 'show')}${sealIcon(EYE_OFF, 'hide')}</button>
     </div>
     <button id="seal" type="button" hidden title="Скопировать"></button>
     <div id="discord" hidden>
@@ -278,6 +299,18 @@ function html(): string {
       <input id="clear-channel" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
       <button id="clear-run" class="discord-run" type="button">Очистить</button>
       <p id="clear-result" class="discord-result"></p>
+    </div>
+    <div id="wipe">
+      <h2>Очистка таблиц</h2>
+      <label for="wipe-key">Публичный ключ</label>
+      <input id="wipe-key" type="text" spellcheck="false" autocomplete="off" />
+      <label for="wipe-password">Пароль</label>
+      <div class="auth-password">
+        <input id="wipe-password" type="password" spellcheck="false" autocomplete="off" />
+        <button id="wipe-password-toggle" class="password-toggle" type="button" title="Показать пароль" aria-label="Показать пароль" aria-pressed="false">${sealIcon(EYE, 'show')}${sealIcon(EYE_OFF, 'hide')}</button>
+      </div>
+      <button id="wipe-run" class="discord-run" type="button">Очистить</button>
+      <p id="wipe-result" class="discord-result"></p>
     </div>
   </main>
   <div id="bar" class="bf-overlay" hidden><div id="thumb" class="bf-overlay-thumb"></div></div>
@@ -295,6 +328,11 @@ function html(): string {
     const clearChannel = document.getElementById('clear-channel');
     const clearRun = document.getElementById('clear-run');
     const clearResult = document.getElementById('clear-result');
+    const wipeKey = document.getElementById('wipe-key');
+    const wipePassword = document.getElementById('wipe-password');
+    const wipePasswordToggle = document.getElementById('wipe-password-toggle');
+    const wipeRun = document.getElementById('wipe-run');
+    const wipeResult = document.getElementById('wipe-result');
     const scroll = document.scrollingElement || document.documentElement;
     const bar = document.getElementById('bar');
     const thumb = document.getElementById('thumb');
@@ -343,22 +381,37 @@ function html(): string {
 
     keyInput.addEventListener('input', publish);
     passwordInput.addEventListener('input', publish);
-    passwordToggle.addEventListener('click', () => {
-      const visible = passwordInput.type === 'password';
-      passwordInput.type = visible ? 'text' : 'password';
-      passwordToggle.classList.toggle('is-shown', visible);
-      passwordToggle.setAttribute('aria-pressed', visible ? 'true' : 'false');
-      const label = visible ? 'Скрыть пароль' : 'Показать пароль';
-      passwordToggle.title = label;
-      passwordToggle.setAttribute('aria-label', label);
-      passwordInput.focus();
-    });
+    function bindPasswordToggle(input, button) {
+      button.addEventListener('click', () => {
+        const visible = input.type === 'password';
+        input.type = visible ? 'text' : 'password';
+        button.classList.toggle('is-shown', visible);
+        button.setAttribute('aria-pressed', visible ? 'true' : 'false');
+        const label = visible ? 'Скрыть пароль' : 'Показать пароль';
+        button.title = label;
+        button.setAttribute('aria-label', label);
+        input.focus();
+      });
+    }
+    function resetPasswordToggle(input, button) {
+      input.type = 'password';
+      button.classList.remove('is-shown');
+      button.setAttribute('aria-pressed', 'false');
+      button.title = 'Показать пароль';
+      button.setAttribute('aria-label', 'Показать пароль');
+    }
+    bindPasswordToggle(passwordInput, passwordToggle);
+    bindPasswordToggle(wipePassword, wipePasswordToggle);
     function setBusy(busy) {
       copyFrom.disabled = busy;
       copyTo.disabled = busy;
       copyRun.disabled = busy;
       clearChannel.disabled = busy;
       clearRun.disabled = busy;
+      wipeKey.disabled = busy;
+      wipePassword.disabled = busy;
+      wipePasswordToggle.disabled = busy;
+      wipeRun.disabled = busy;
     }
 
     sealButton.addEventListener('click', () => {
@@ -372,6 +425,10 @@ function html(): string {
     clearRun.addEventListener('click', () => {
       setBusy(true);
       vscode.postMessage({ type: 'clearMessages', channel: clearChannel.value });
+    });
+    wipeRun.addEventListener('click', () => {
+      setBusy(true);
+      vscode.postMessage({ type: 'clearTables', key: wipeKey.value, password: wipePassword.value });
     });
     window.addEventListener('message', (event) => {
       const message = event.data;
@@ -408,6 +465,17 @@ function html(): string {
       if (message.type === 'clearResult') {
         setBusy(false);
         if (typeof message.text === 'string' && message.text) clearResult.textContent = message.text;
+        updateBar();
+        return;
+      }
+      if (message.type === 'clearTablesResult') {
+        setBusy(false);
+        if (message.ok === true) {
+          wipeKey.value = '';
+          wipePassword.value = '';
+          resetPasswordToggle(wipePassword, wipePasswordToggle);
+        }
+        if (typeof message.text === 'string' && message.text) wipeResult.textContent = message.text;
         updateBar();
       }
     });

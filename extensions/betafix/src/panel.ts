@@ -48,6 +48,7 @@ import { adminSeal } from './seal';
 import { BetaSeal } from './sealPanel';
 import { BetaSettings } from './settingsPanel';
 import {
+  clearBetaFeedback,
   createAdminProfile,
   insertBetaFix,
   listActiveAdmins,
@@ -79,6 +80,8 @@ const SEND_REFUSED = 'Не удалось отправить';
 const DIALOG_EMPTY = 'Для диалога требуется исходный текст';
 const DIALOG_LONG = 'Текст диалога длиннее 1024 символов';
 const NO_REPORT_ID = 'Нет ID отчёта';
+const PLAIN_MESSAGE = 'Релизный фикс нельзя включить, пока в ответах есть обычное сообщение';
+const ALREADY_FIX = 'Одному из сообщений в ответах уже сообщен релизный фикс';
 const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
 const PUBLISH_FAILED = 'Не удалось изменить публикацию';
 const FLAG_FAILED = 'Не удалось изменить состояние';
@@ -632,6 +635,7 @@ class BetaSession implements vscode.Disposable {
       this.seal = new BetaSeal(this.extensionUri, {
         copyMessages: (from, to) => this.copyDiscordMessages(from, to),
         clearMessages: (channel) => this.clearDiscordMessages(channel),
+        clearTables: (key, password) => this.clearBetaTables(key, password),
       });
     }
     this.seal.open(this.key);
@@ -678,6 +682,43 @@ class BetaSession implements vscode.Disposable {
     }
     const report = await clearRecentMessages(this.token, id);
     return this.disposed ? '' : formatClearReport(report);
+  }
+
+  private async clearBetaTables(key: string, password: string): Promise<{ text: string; ok: boolean }> {
+    const hash = adminSeal(key, password);
+    const apiKey = key.trim();
+    if (!hash) {
+      return { text: 'хеш не подошёл', ok: false };
+    }
+    const session = await loadSession(apiKey, hash);
+    if (this.disposed) {
+      return { text: '', ok: false };
+    }
+    if (!session.ok) {
+      return { text: session.reason === 'rejected' ? 'хеш не подошёл' : 'Не удалось очистить.', ok: false };
+    }
+    if (session.links.length === 0) {
+      return { text: 'хеш не подошёл', ok: false };
+    }
+    const answer = await vscode.window.showInformationMessage(
+      'Стереть все строки четырёх таблиц BetaFix? Это нельзя отменить.',
+      { modal: true },
+      'Очистить',
+    );
+    if (answer !== 'Очистить' || this.disposed) {
+      return { text: '', ok: false };
+    }
+    const result = await clearBetaFeedback(apiKey, hash);
+    if (this.disposed) {
+      return { text: '', ok: false };
+    }
+    if (result.ok) {
+      return { text: 'Таблицы очищены', ok: true };
+    }
+    if (result.reason === 'rejected') {
+      return { text: 'хеш не подошёл', ok: false };
+    }
+    return { text: 'Не удалось очистить.', ok: false };
   }
 
   private async selectProject(id: number | null): Promise<void> {
@@ -1429,6 +1470,24 @@ class BetaSession implements vscode.Disposable {
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
     const discordBody = face ? text : `${nick}\n${text}`;
     if (betaFix) {
+      if (this.plainTalk(ids)) {
+        this.post({ type: 'sendResult', accepted: false, notice: PLAIN_MESSAGE });
+        return;
+      }
+      if (ids.length > 0) {
+        const told = await this.releaseAlreadyTold(ids);
+        if (this.disposed) {
+          return;
+        }
+        if (told === 'yes') {
+          this.post({ type: 'sendResult', accepted: false, notice: ALREADY_FIX });
+          return;
+        }
+        if (told === 'error') {
+          this.post({ type: 'sendResult', accepted: false, notice: DISCORD_ERROR });
+          return;
+        }
+      }
       const dialog = dialogPayload(dialogRaw);
       if (!dialog.ok) {
         this.post({ type: 'sendResult', accepted: false, notice: dialog.notice });
@@ -1557,6 +1616,62 @@ class BetaSession implements vscode.Disposable {
       return this.postToChannel(notice);
     }
     return this.postPlainThreads(ids, notice);
+  }
+
+  private plainTalk(ids: string[]): boolean {
+    return ids.some((id) => {
+      const chip = this.chips.find((item) => item.id === id);
+      return chip?.tone === 'talk' && !isBetaFixText(chip.text);
+    });
+  }
+
+  private async releaseAlreadyTold(ids: string[]): Promise<'yes' | 'no' | 'error'> {
+    for (const id of ids) {
+      const told = await this.parentHasReleaseFix(id);
+      if (told !== 'no') {
+        return told;
+      }
+    }
+    return 'no';
+  }
+
+  private async parentHasReleaseFix(id: string): Promise<'yes' | 'no' | 'error'> {
+    const chip = this.chips.find((item) => item.id === id);
+    if (!chip || !this.token) {
+      return 'error';
+    }
+    if (!chip.threadId) {
+      return 'no';
+    }
+    const cached = this.threads.get(id);
+    if (cached?.replies.some((reply) => isBetaFixText(reply.text))) {
+      return 'yes';
+    }
+    if (cached && !cached.hasMore) {
+      return 'no';
+    }
+    if (!cached && chip.replyCount < 1) {
+      return 'no';
+    }
+    let before = cached?.replies[0]?.id;
+    for (let page = 0; page < 40; page += 1) {
+      const listed = await listThreadReplies(this.token, chip.threadId, before);
+      if (!listed.ok) {
+        return 'error';
+      }
+      if (listed.page.replies.some((reply) => isBetaFixText(reply.text))) {
+        return 'yes';
+      }
+      if (!listed.page.hasMore) {
+        return 'no';
+      }
+      const oldest = listed.page.replies[0]?.id;
+      if (!oldest || oldest === before) {
+        return 'no';
+      }
+      before = oldest;
+    }
+    return 'error';
   }
 
   private releaseCategories(ids: string[]): Array<'error' | 'idea' | 'talk'> {
@@ -2130,7 +2245,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
           <div id="bf-talk-targets" class="bf-talk-targets" hidden></div>
           <div class="bf-talk-switches">
             <label class="bf-talk-switch">
-              <span class="bf-talk-switch-name">BetaFix</span>
+              <span class="bf-talk-switch-name">Релизный фикс</span>
               <input id="bf-talk-fix" type="checkbox" />
               <span class="bf-talk-switch-ui" aria-hidden="true"></span>
             </label>

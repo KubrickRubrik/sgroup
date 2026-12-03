@@ -325,12 +325,18 @@ body {
 }
 
 .report.is-reply > .body > .chip-row > .pill,
-.talk.is-channel.is-reply .talk-head,
-.talk.is-channel.is-reply.is-fix .talk-fix {
+.talk.is-channel.is-reply > .body > .talk-main > .talk-head,
+.talk.is-channel.is-reply.is-fix > .body > .talk-main > .chip-row > .talk-fix {
   border-color: #9760c7;
 }
 
-.talk.is-channel.is-reply .talk-head {
+.talk.is-channel:not(.is-release) .talk-main > .talk-head {
+  align-self: flex-start;
+  max-width: 100%;
+  width: fit-content;
+}
+
+.talk.is-channel.is-reply > .body > .talk-main > .talk-head {
   border-radius: 999px;
   box-shadow: 0 0 0 1px #9760c7;
 }
@@ -515,7 +521,7 @@ button.pill {
   background: var(--thread);
   bottom: -5px;
   content: "";
-  left: -17px;
+  left: calc(-1 * var(--branch-gap, 18px) + 0.3px);
   pointer-events: none;
   position: absolute;
   top: -4px;
@@ -548,6 +554,14 @@ button.pill {
 .quote {
   max-width: 350px;
   font-size: calc(14px * var(--bf-quote, 1) * var(--bf-scale, 1));
+}
+
+.talk.is-channel {
+  --thread: #6e6e6e;
+}
+
+.talk.is-channel > .body > .talk-main > .follow > .quote-wrap {
+  max-width: none;
 }
 
 .quote.is-open,
@@ -1306,45 +1320,48 @@ button.pill {
 
 .bf-filters .history-btn.review-filter {
   background: transparent;
-  border: 1px solid color-mix(in srgb, var(--vscode-descriptionForeground) 42%, transparent);
-  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--vscode-descriptionForeground) 32%, transparent);
+  border-radius: 999px;
   box-sizing: border-box;
   color: var(--vscode-descriptionForeground);
   flex: 0 0 auto;
-  font-size: 0.85em;
+  font-size: calc(13px * var(--bf-page, 1) * var(--bf-scale, 1));
+  font-weight: 500;
   height: auto;
-  line-height: 1.2;
-  padding: 2px 10px;
+  letter-spacing: 0.01em;
+  line-height: 1.25;
+  padding: 3px 12px;
   white-space: nowrap;
   width: auto;
 }
 
 .bf-filters .history-btn.review-filter:hover:not(:disabled):not([aria-pressed='true']) {
   background: transparent;
-  border-color: color-mix(in srgb, var(--vscode-descriptionForeground) 68%, transparent);
+  border-color: color-mix(in srgb, var(--vscode-descriptionForeground) 55%, transparent);
 }
 
 .bf-filters .history-btn.review-filter[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--vscode-descriptionForeground) 10%, #121214);
-  border-color: color-mix(in srgb, var(--vscode-descriptionForeground) 42%, transparent);
-  color: var(--vscode-descriptionForeground);
+  background: #c9edd8;
+  border-color: #1b7d4a;
+  color: #124e31;
 }
 
 .bf-filters .history-btn.review-filter[aria-pressed='true']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--vscode-descriptionForeground) 16%, #121214);
-  border-color: color-mix(in srgb, var(--vscode-descriptionForeground) 58%, transparent);
+  background: #b7e6cb;
+  border-color: #166b3f;
 }
 
 .bf-filters .history-btn.review-filter.is-off,
 .bf-filters .history-btn.review-filter[aria-pressed='false'] {
-  background: color-mix(in srgb, #f2554a 16%, #121214);
-  border-color: #f2554a;
-  color: #f2554a;
+  background: transparent;
+  border-color: color-mix(in srgb, #e15d54 62%, transparent);
+  color: #ef8d86;
 }
 
 .bf-filters .history-btn.review-filter.is-off:hover,
 .bf-filters .history-btn.review-filter[aria-pressed='false']:hover:not(:disabled) {
-  background: color-mix(in srgb, #f2554a 26%, #121214);
+  background: color-mix(in srgb, #e15d54 12%, transparent);
+  border-color: #e15d54;
 }
 
 #filter-apply {
@@ -1470,8 +1487,8 @@ button.pill {
 }
 
 .report.is-flash > .body > .chip-row > .pill,
-.talk.is-channel.is-flash .talk-head,
-.talk.is-channel.is-flash.is-fix .talk-fix {
+.talk.is-channel.is-flash > .body > .talk-main > .talk-head,
+.talk.is-channel.is-flash.is-fix > .body > .talk-main > .chip-row > .talk-fix {
   animation: bf-chip-flash 0.55s ease-in-out 2;
 }
 
@@ -1593,24 +1610,57 @@ button.pill {
   flex: 1 1 auto;
   flex-wrap: wrap;
   font-size: 12px;
-  gap: 4px;
+  gap: 6px;
   line-height: 18px;
   min-width: 0;
 }
 
 .bf-talk-chip {
   align-items: center;
-  background: #1a2840;
-  border: 1px solid color-mix(in srgb, #7eb0ea 18%, #1a2840);
+  background: var(--vscode-editor-background);
+  border: 1px solid var(--vscode-widget-border, transparent);
   border-radius: 999px;
-  color: #7eb0ea;
+  color: var(--vscode-foreground);
   cursor: pointer;
   display: inline-flex;
-  flex: 0 0 auto;
-  gap: 1px;
-  line-height: 16px;
+  flex: 0 1 auto;
+  gap: 2px;
   max-width: 100%;
-  padding: 1px 3px 1px 7px;
+  min-height: 24px;
+  padding: 2px 3px 2px 10px;
+}
+
+.bf-talk-chip.is-error {
+  background: #222833;
+  border-color: #515c70;
+  color: #f3f4f6;
+}
+
+.bf-talk-chip.is-idea {
+  background: #1a2e2c;
+  border-color: #2f6f68;
+  color: #b7e6e1;
+}
+
+.bf-talk-chip.is-talk {
+  background: #2c3440;
+  border-color: #5b6b80;
+  color: #f3f4f6;
+}
+
+.bf-talk-chip.is-error:hover {
+  background: #2a3140;
+  border-color: #6a768c;
+}
+
+.bf-talk-chip.is-idea:hover {
+  background: #21403c;
+  border-color: #3d8a82;
+}
+
+.bf-talk-chip.is-talk:hover {
+  background: #36404e;
+  border-color: #738396;
 }
 
 .bf-talk-link {
@@ -1619,30 +1669,39 @@ button.pill {
   color: inherit;
   cursor: pointer;
   font: inherit;
-  font-size: 11px;
+  font-size: 12px;
+  font-weight: 500;
   line-height: 16px;
-  padding: 0;
+  padding: 0 2px;
 }
 
 .bf-talk-link:hover {
-  color: #fff;
+  color: inherit;
+}
+
+.bf-talk-link:focus-visible,
+.bf-talk-x:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
 }
 
 .bf-talk-x {
   align-items: center;
   background: transparent;
   border: none;
+  border-radius: 999px;
   color: inherit;
   cursor: pointer;
   display: inline-flex;
-  height: 14px;
+  height: 18px;
   justify-content: center;
   padding: 0;
-  width: 14px;
+  width: 18px;
 }
 
 .bf-talk-x:hover {
-  color: var(--vscode-foreground);
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: inherit;
 }
 
 .bf-talk-x svg {
@@ -1654,9 +1713,13 @@ button.pill {
 .bf-talk-switches {
   align-items: center;
   display: inline-flex;
-  flex: 0 0 auto;
-  gap: 10px;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  gap: 8px 10px;
+  justify-content: flex-end;
   margin-left: auto;
+  max-width: 100%;
+  min-width: 0;
 }
 
 .bf-talk-switch {
@@ -1752,6 +1815,10 @@ button.pill {
   resize: none;
   scrollbar-width: none;
   width: 100%;
+}
+
+#bf-talk-dialog-input {
+  max-height: calc(18px * 8 + 12px);
 }
 
 #bf-talk-input::-webkit-scrollbar,

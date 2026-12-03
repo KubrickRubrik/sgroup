@@ -247,6 +247,27 @@ export async function setBetaFixFlag(
   return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
 }
 
+export type ClearBetaResult =
+  | { ok: true }
+  | { ok: false; reason: 'rejected' | 'unavailable' };
+
+export async function clearBetaFeedback(apiKey: string, adminHash: string): Promise<ClearBetaResult> {
+  if (!apiKey || /[\r\n]/.test(apiKey) || !/^[a-f0-9]{64}$/.test(adminHash)) {
+    return { ok: false, reason: 'rejected' };
+  }
+  const result = await write(apiKey, '/rpc/clear_beta_feedback', { p_key: adminHash });
+  if (!result.ok) {
+    return { ok: false, reason: failureReason(result.status) };
+  }
+  if (result.body === true) {
+    return { ok: true };
+  }
+  if (result.body === false) {
+    return { ok: false, reason: 'rejected' };
+  }
+  return { ok: false, reason: 'unavailable' };
+}
+
 function failureReason(status: number): 'rejected' | 'unavailable' {
   return status === 401 || status === 403 ? 'rejected' : 'unavailable';
 }
