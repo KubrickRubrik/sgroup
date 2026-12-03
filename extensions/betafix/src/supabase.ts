@@ -102,33 +102,52 @@ export async function listActiveAdmins(key: string, adminHash: string): Promise<
 
 export type CreateProfileResult =
   | { ok: true }
-  | { ok: false; reason: 'exists' | 'failed' | 'orphan' };
+  | { ok: false; reason: 'exists' | 'orphan' }
+  | { ok: false; reason: 'failed'; code: string };
 
 export async function createAdminProfile(
   apiKey: string,
-  profile: { nickname: string; adminHash: string; discordId: string },
+  profile: { nickname: string; adminHash: string; discordId: string; code: string },
 ): Promise<CreateProfileResult> {
   const nickname = profile.nickname.trim();
   const discordId = profile.discordId.trim();
+  const code = profile.code.trim();
   if (
     !apiKey ||
     /[\r\n]/.test(apiKey) ||
     !nickname ||
     !/^[a-f0-9]{64}$/.test(profile.adminHash) ||
-    (discordId !== '' && !/^\d{5,}$/.test(discordId))
+    !/^\d{5,}$/.test(discordId)
   ) {
-    return { ok: false, reason: 'failed' };
+    return { ok: false, reason: 'failed', code: '1' };
   }
 
   const created = await write(apiKey, '/rpc/create_beta_profile', {
     p_nickname: nickname,
     p_key: profile.adminHash,
-    p_discord: discordId || null,
+    p_discord: discordId,
+    p_code: code,
   });
   if (created.ok) {
     return { ok: true };
   }
-  return { ok: false, reason: created.status === 409 ? 'exists' : 'failed' };
+  if (created.status === 409 || /\b23505\b/.test(created.detail)) {
+    return { ok: false, reason: 'exists' };
+  }
+  return { ok: false, reason: 'failed', code: profileFailCode(created.status, created.detail) };
+}
+
+/** Номер в «Не удалось создать профиль. Code N». 11–19 ставит create_beta_profile. */
+function profileFailCode(status: number, detail: string): string {
+  const marked = detail.match(/\bcode (\d+)\b/i);
+  if (marked) {
+    return marked[1];
+  }
+  const state = detail.match(/\b([0-9A-Z]{5})\b/);
+  if (state) {
+    return state[1];
+  }
+  return String(status);
 }
 
 export async function insertBetaFix(
@@ -304,13 +323,18 @@ export type ClearBetaResult =
 
 export async function clearBetaFeedback(
   apiKey: string,
-  adminHash: string,
-  scope: 'users' | 'fixes',
+  code: string,
+  scope: 'users' | 'fixes' | 'projects',
 ): Promise<ClearBetaResult> {
-  if (!apiKey || /[\r\n]/.test(apiKey) || !/^[a-f0-9]{64}$/.test(adminHash)) {
+  const proof = code.trim();
+  if (
+    !apiKey ||
+    /[\r\n]/.test(apiKey) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(proof)
+  ) {
     return { ok: false, reason: 'rejected' };
   }
-  const result = await write(apiKey, '/rpc/clear_beta_feedback', { p_key: adminHash, p_scope: scope });
+  const result = await write(apiKey, '/rpc/clear_beta_feedback', { p_code: proof, p_scope: scope });
   if (!result.ok) {
     return { ok: false, reason: failureReason(result.status) };
   }

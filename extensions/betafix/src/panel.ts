@@ -73,7 +73,7 @@ const SHORT_PASSWORD = 'Пароль не короче 3 символов';
 const ENTER_CREDENTIALS = 'Введите ключ и пароль';
 const ENTER_NAME = 'Введите имя профиля';
 const DISCORD_ID = 'Discord id — не короче 5 цифр';
-const DATA_EXISTS = 'Данные уже есть';
+const DATA_EXISTS = 'Пользователь уже был создан ранее';
 const CREATE_FAILED = 'Не удалось создать профиль';
 const CREATE_ORPHAN = 'Профиль остался в таблице без связи с проектом 1';
 const PROFILE_ERROR = 'Не удалось обновить профиль';
@@ -331,6 +331,7 @@ class BetaSession implements vscode.Disposable {
         typeof row.key === 'string' ? row.key : '',
         typeof row.password === 'string' ? row.password : '',
         typeof row.discord === 'string' ? row.discord : '',
+        typeof row.code === 'string' ? row.code : '',
       );
       return;
     }
@@ -662,6 +663,7 @@ class BetaSession implements vscode.Disposable {
     key: string,
     password: string,
     discord: string,
+    code: string,
   ): Promise<void> {
     if (this.busy) {
       return;
@@ -670,6 +672,7 @@ class BetaSession implements vscode.Disposable {
     const publishable = key.trim();
     const pass = password.trim();
     const discordId = discord.trim();
+    const proof = code.trim();
     const credentials = credentialError(publishable, pass);
     if (credentials) {
       this.post({ type: 'auth', error: credentials });
@@ -679,7 +682,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'auth', error: ENTER_NAME });
       return;
     }
-    if (discordId && !/^\d{5,}$/.test(discordId)) {
+    if (!/^\d{5,}$/.test(discordId)) {
       this.post({ type: 'auth', error: DISCORD_ID });
       return;
     }
@@ -691,18 +694,19 @@ class BetaSession implements vscode.Disposable {
         nickname: name,
         adminHash: adminSeal(publishable, pass),
         discordId,
+        code: proof,
       });
       if (this.disposed) {
         return;
       }
       if (!result.ok) {
-        this.post({ type: 'auth', error: createFailure(result.reason), busy: false });
+        this.post({ type: 'auth', error: createFailure(result), busy: false });
         return;
       }
       ready = true;
     } catch {
       if (!this.disposed) {
-        this.post({ type: 'auth', error: CREATE_FAILED, busy: false });
+        this.post({ type: 'auth', error: `${CREATE_FAILED}. Code 6`, busy: false });
       }
     } finally {
       this.busy = false;
@@ -717,7 +721,7 @@ class BetaSession implements vscode.Disposable {
       this.seal = new BetaSeal(this.extensionUri, {
         copyMessages: (from, to, limit) => this.copyDiscordMessages(from, to, limit),
         clearMessages: (channel, limit) => this.clearDiscordMessages(channel, limit),
-        clearTables: (key, password, scope) => this.clearBetaTables(key, password, scope),
+        clearTables: (key, code, scope) => this.clearBetaTables(key, code, scope),
       });
     }
     this.seal.open(this.key);
@@ -768,43 +772,45 @@ class BetaSession implements vscode.Disposable {
 
   private async clearBetaTables(
     key: string,
-    password: string,
-    scope: 'users' | 'fixes',
+    code: string,
+    scope: 'users' | 'fixes' | 'projects',
   ): Promise<{ text: string; ok: boolean }> {
-    const hash = adminSeal(key, password);
     const apiKey = key.trim();
-    if (!hash) {
-      return { text: 'хеш не подошёл', ok: false };
+    const proof = code.trim();
+    if (!apiKey || !proof) {
+      return { text: 'Введите ключ и проверочный код', ok: false };
     }
-    const session = await loadSession(apiKey, hash);
-    if (this.disposed) {
-      return { text: '', ok: false };
-    }
-    if (!session.ok) {
-      return { text: session.reason === 'rejected' ? 'хеш не подошёл' : 'Не удалось очистить.', ok: false };
-    }
-    if (!session.rules.some((rule) => rule.family.trim().toLowerCase() === 'manage_project')) {
-      return { text: 'хеш не подошёл', ok: false };
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(proof)) {
+      return { text: 'Проверочный код не подошёл', ok: false };
     }
     const answer = await vscode.window.showInformationMessage(
-      scope === 'users'
-        ? 'Стереть пользователей, роли, релизные фиксы и их связи? Это нельзя отменить.'
-        : 'Стереть релизные фиксы и их связи? Это нельзя отменить.',
+      scope === 'projects'
+        ? 'Стереть проекты, пользователей, роли, релизные фиксы и их связи? Это нельзя отменить.'
+        : scope === 'users'
+          ? 'Стереть пользователей, роли, релизные фиксы и их связи? Это нельзя отменить.'
+          : 'Стереть релизные фиксы и их связи? Это нельзя отменить.',
       { modal: true },
       'Очистить',
     );
     if (answer !== 'Очистить' || this.disposed) {
       return { text: '', ok: false };
     }
-    const result = await clearBetaFeedback(apiKey, hash, scope);
+    const result = await clearBetaFeedback(apiKey, proof, scope);
     if (this.disposed) {
       return { text: '', ok: false };
     }
     if (result.ok) {
-      return { text: scope === 'users' ? 'Пользователи очищены' : 'Релизные фиксы очищены', ok: true };
+      return {
+        text: scope === 'projects'
+          ? 'Проекты очищены'
+          : scope === 'users'
+            ? 'Пользователи очищены'
+            : 'Релизные фиксы очищены',
+        ok: true,
+      };
     }
     if (result.reason === 'rejected') {
-      return { text: 'хеш не подошёл', ok: false };
+      return { text: 'Проверочный код не подошёл', ok: false };
     }
     return { text: 'Не удалось очистить.', ok: false };
   }
@@ -1107,8 +1113,9 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed || generation !== this.pollGeneration) {
       return;
     }
+    const askDiscord = !page.ok && discordUnauthorized(page.detail) && this.managesProject(project.id);
     if (!page.ok) {
-      this.post({ type: 'status', text: dataError(page.detail) });
+      this.post({ type: 'status', text: askDiscord ? NO_DATA : dataError(page.detail) });
     } else {
       this.threads.clear();
       this.opening.clear();
@@ -1121,35 +1128,42 @@ class BetaSession implements vscode.Disposable {
         this.post({ type: 'chips', chips: this.chips, mode: 'replace', hasMore: page.hasMore });
       }
     }
-    await this.loadFixes(generation);
+    const fixesAsk = await this.loadFixes(generation);
     if (this.disposed || generation !== this.pollGeneration) {
+      return;
+    }
+    if (askDiscord || fixesAsk) {
+      this.openProjectEdit(project.id);
       return;
     }
     this.armPollTimers();
   }
 
-  private async loadFixes(generation: number): Promise<void> {
+  private async loadFixes(generation: number): Promise<boolean> {
     if (!this.token || !this.fixChannelId) {
       this.resetFixes();
       this.postFix([], 'replace', false);
-      return;
+      return false;
     }
     const page = await this.pullChannel(this.fixChannelId);
     if (this.disposed || generation !== this.pollGeneration) {
-      return;
+      return false;
     }
     if (!page.ok) {
       this.resetFixes();
-      this.postFix([], 'replace', false, dataError(page.detail));
-      return;
+      const ask =
+        discordUnauthorized(page.detail) && this.managesProject(this.prefs.activeProjectId ?? -1);
+      this.postFix([], 'replace', false, ask ? '' : dataError(page.detail));
+      return ask;
     }
     this.fixChips = page.chips;
     this.fixNewest = page.newest;
     if (page.chips.length === 0) {
       this.postFix([], 'replace', page.hasMore, NO_DATA);
-      return;
+      return false;
     }
     this.postFix(page.chips, 'replace', page.hasMore);
+    return false;
   }
 
   private async pullChannel(
@@ -2409,14 +2423,14 @@ function isBetaFixText(text: string): boolean {
   return text.split('\n').some((line) => line.trim() === 'beta_fix');
 }
 
-function createFailure(reason: 'exists' | 'failed' | 'orphan'): string {
-  if (reason === 'exists') {
+function createFailure(result: { ok: false; reason: 'exists' | 'failed' | 'orphan'; code?: string }): string {
+  if (result.reason === 'exists') {
     return DATA_EXISTS;
   }
-  if (reason === 'orphan') {
+  if (result.reason === 'orphan') {
     return CREATE_ORPHAN;
   }
-  return CREATE_FAILED;
+  return `${CREATE_FAILED}. Code ${result.code ?? '0'}`;
 }
 
 function credentialError(publishable: string, password: string): string {
@@ -2468,7 +2482,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     </div>
     <div class="auth-tabs" role="tablist">
       <button type="button" class="auth-tab" id="tab-login" role="tab" aria-selected="true">Войти</button>
-      <button type="button" class="auth-tab" id="tab-create" role="tab" aria-selected="false" disabled>Создать</button>
+      <button type="button" class="auth-tab" id="tab-create" role="tab" aria-selected="false">Создать</button>
     </div>
     <label class="auth-create" for="nickname" hidden>Имя профиля</label>
     <input class="auth-create" id="nickname" type="text" spellcheck="false" autocomplete="off" hidden />
@@ -2481,6 +2495,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     </div>
     <label class="auth-create" for="discord" hidden>Discord id</label>
     <input class="auth-create" id="discord" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" hidden />
+    <label class="auth-create" for="code" hidden>Проверочный код</label>
+    <input class="auth-create" id="code" type="text" spellcheck="false" autocomplete="off" hidden />
     <button type="button" id="login"><span id="login-label">Войти</span><span id="login-spin" class="spinner" hidden></span></button>
     <p id="auth-error" class="error" hidden></p>
   </section>
@@ -2730,6 +2746,11 @@ function threadTitle(tone: Chip['tone']): string {
 
 function dataError(detail: string): string {
   return `Ошибка запроса данных: ${detail}`;
+}
+
+function discordUnauthorized(detail: string): boolean {
+  const text = detail.trim();
+  return text === 'HTTP 401' || /^401\b/.test(text);
 }
 
 function formatCopyReport(report: CopyReport): string {

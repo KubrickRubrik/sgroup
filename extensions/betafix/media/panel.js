@@ -7,6 +7,7 @@
   const passwordToggle = document.getElementById('password-toggle');
   const nicknameInput = document.getElementById('nickname');
   const discordInput = document.getElementById('discord');
+  const codeInput = document.getElementById('code');
   const tabLogin = document.getElementById('tab-login');
   const tabCreate = document.getElementById('tab-create');
   const loginLabel = document.getElementById('login-label');
@@ -450,8 +451,9 @@
     passwordToggle.disabled = busy;
     nicknameInput.disabled = busy;
     discordInput.disabled = busy;
+    codeInput.disabled = busy;
     tabLogin.disabled = busy;
-    tabCreate.disabled = true;
+    tabCreate.disabled = busy;
     loginSpin.hidden = !busy;
     authError.hidden = !error;
     authError.textContent = error || '';
@@ -460,6 +462,7 @@
       passwordInput.value = '';
       nicknameInput.value = '';
       discordInput.value = '';
+      codeInput.value = '';
       keyInput.focus();
     } else if (typeof key === 'string' && key && !keyInput.value) {
       keyInput.value = key;
@@ -3144,8 +3147,13 @@
         return;
       }
       const discord = discordInput.value.trim();
-      if (discord && !/^\d{5,}$/.test(discord)) {
+      if (!/^\d{5,}$/.test(discord)) {
         showAuth('Discord id — не короче 5 цифр', false);
+        return;
+      }
+      const code = codeInput.value.trim();
+      if (!code) {
+        showAuth('Введите проверочный код', false);
         return;
       }
       showAuth('', true);
@@ -3155,6 +3163,7 @@
         key: keyInput.value,
         password: passwordInput.value,
         discord: discordInput.value,
+        code: codeInput.value,
       });
       return;
     }
@@ -3201,6 +3210,12 @@
   });
 
   discordInput.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      submitAuth();
+    }
+  });
+
+  codeInput.addEventListener('keydown', (event) => {
     if (event.key === 'Enter') {
       submitAuth();
     }

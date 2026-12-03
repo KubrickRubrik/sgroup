@@ -1,48 +1,50 @@
 -- Запускать этот файл целиком в SQL Editor.
--- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
+-- Вызов с publishable-ключом (роль anon). Запись пускает только активный проверочный код.
+-- Код сверяется с beta_feedback_code, как в create_beta_profile. Хеш админа не нужен.
+-- Обладатель ключа таблицу кодов не читает. Код сессию не открывает.
+-- p_scope = projects: пять таблиц, вместе с beta_feedback_project.
 -- p_scope = users: четыре таблицы. p_scope = fixes: только фиксы и их связи.
--- Право даёт хеш с family manage_project хотя бы на одном проекте.
 -- Политики, гранты и триггеры таблиц не меняются.
 drop function if exists public.clear_beta_feedback(text);
-create or replace function public.clear_beta_feedback(p_key text, p_scope text)
+drop function if exists public.clear_beta_feedback(text, text);
+create or replace function public.clear_beta_feedback(p_code text, p_scope text)
 returns boolean
 language plpgsql
 security definer
 set search_path = public
 as $$
 declare
-  v_count integer;
-  v_profile bigint;
-  v_project bigint;
+  v_code text := btrim(coalesce(p_code, ''));
   v_scope text := lower(btrim(coalesce(p_scope, '')));
   v_seq regclass;
   v_name text;
   r record;
 begin
-  if p_key is null or p_key !~ '^[a-f0-9]{64}$' or (v_scope <> 'users' and v_scope <> 'fixes') then
+  if v_code !~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+    or (v_scope <> 'projects' and v_scope <> 'users' and v_scope <> 'fixes') then
     return false;
   end if;
-  select count(*) into v_count
-  from public.beta_feedback_admin
-  where active = true
-    and "key" = p_key;
-  if v_count <> 1 then
+  if not exists (
+    select 1
+    from public.beta_feedback_code
+    where code = v_code::uuid
+      and active = true
+  ) then
     return false;
   end if;
-  select id_profile into v_profile
-  from public.beta_feedback_admin
-  where active = true
-    and "key" = p_key;
-  select r.id_project into v_project
-  from public.beta_feedback_rules r
-  where r.id_profile = v_profile
-    and lower(btrim(r.family)) = 'manage_project'
-  limit 1;
-  if v_project is null then
-    return false;
-  end if;
-  perform private.beta_begin_write(p_key, v_project);
-  if v_scope = 'users' then
+  -- Триггер truncate на фиксах пускает операцию, только если в этой транзакции открыт затвор.
+  -- Код уже проверен. На админа затвор не смотрит: ему нужны формат и номер транзакции.
+  perform set_config('beta.admin_key', repeat('0', 64), true);
+  perform set_config('beta.admin_tx', pg_current_xact_id()::text, true);
+  if v_scope = 'projects' then
+    truncate table
+      public.beta_feedback_fixes_links,
+      public.beta_feedback_fixes,
+      public.beta_feedback_rules,
+      public.beta_feedback_admin,
+      public.beta_feedback_project
+    restart identity;
+  elsif v_scope = 'users' then
     truncate table
       public.beta_feedback_fixes_links,
       public.beta_feedback_fixes,
@@ -71,8 +73,12 @@ begin
       and (
         c.relname in ('beta_feedback_fixes', 'beta_feedback_fixes_links')
         or (
-          v_scope = 'users'
+          v_scope in ('users', 'projects')
           and c.relname in ('beta_feedback_admin', 'beta_feedback_rules')
+        )
+        or (
+          v_scope = 'projects'
+          and c.relname = 'beta_feedback_project'
         )
       )
       and a.attnum > 0
