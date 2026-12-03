@@ -518,7 +518,7 @@ button.pill {
 }
 
 .follow.has-replies > .quote-wrap::before {
-  background: var(--thread);
+  background: var(--reply-thread, var(--thread));
   bottom: -5px;
   content: "";
   left: calc(-1 * var(--branch-gap, 18px) + 0.3px);
@@ -678,7 +678,7 @@ button.pill {
 }
 
 .talk.is-release.is-error.is-idea .follow.has-replies > .quote-wrap::before {
-  background: linear-gradient(#f2554a, #37beb0);
+  background: #37beb0;
 }
 
 .release-dialog,
@@ -718,8 +718,8 @@ button.pill {
 .talk.is-release.is-error.is-idea .release-dialog {
   border-color: transparent;
   background:
-    linear-gradient(115deg, color-mix(in srgb, color-mix(in srgb, #f2554a var(--cloud-dialog-bg-mix, 20%), var(--cloud-dialog-bg, #2a3140)) var(--cloud-dialog-bg-alpha, 100%), transparent), color-mix(in srgb, color-mix(in srgb, #37beb0 var(--cloud-dialog-bg-mix, 20%), var(--cloud-dialog-bg, #2a3140)) var(--cloud-dialog-bg-alpha, 100%), transparent)) padding-box,
-    linear-gradient(115deg, color-mix(in srgb, color-mix(in srgb, #f2554a var(--cloud-dialog-border-mix, 28%), var(--cloud-dialog-border, #9aa3a6)) var(--cloud-dialog-border-alpha, 100%), transparent), color-mix(in srgb, color-mix(in srgb, #37beb0 var(--cloud-dialog-border-mix, 28%), var(--cloud-dialog-border, #9aa3a6)) var(--cloud-dialog-border-alpha, 100%), transparent)) border-box;
+    linear-gradient(#222833a3, #222833a3) padding-box,
+    linear-gradient(115deg, #ff000033, #00ffee1f) border-box;
 }
 
 .release-bubble-text {

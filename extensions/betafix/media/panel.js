@@ -308,6 +308,7 @@
       }
       row.hidden = !showMessages && !row.classList.contains('is-fix');
     });
+    chips.querySelectorAll('.replies').forEach((box) => layoutElbows(box));
     syncDayMarks(chips);
     updateBar();
   }
@@ -670,6 +671,9 @@
     if (node.classList.contains('report') || node.classList.contains('is-error')) {
       return '#f2554a';
     }
+    if (node.closest('.replies')) {
+      return '#6e6e6e';
+    }
     const report = node.closest('.report');
     if (report) {
       return report.classList.contains('is-idea') ? '#37beb0' : '#f2554a';
@@ -687,8 +691,11 @@
       const tones = String(node.dataset.tones || '')
         .split(',')
         .filter((tone) => tone === 'error' || tone === 'idea');
-      if (tones.length > 0) {
-        return tones.map((tone) => (tone === 'idea' ? '#37beb0' : '#f2554a'));
+      if (tones.includes('idea')) {
+        return ['#37beb0'];
+      }
+      if (tones.includes('error')) {
+        return ['#f2554a'];
       }
     }
     return [toneColor(node)];
@@ -781,9 +788,7 @@
         );
       }
       const next = nodes[index + 1];
-      const ownColors = node.classList.contains('node')
-        ? elbowColors(next || node)
-        : elbowColors(node);
+      const ownColors = elbowOwnColors(node, next);
       paintElbow(elbow, ownColors);
       const stem = elbow.querySelector('.elbow-stem');
       if (!stem) {
@@ -797,6 +802,27 @@
         stem.hidden = true;
       }
     });
+    if (parent.classList.contains('replies')) {
+      const follow = parent.parentElement;
+      if (follow && follow.classList.contains('follow')) {
+        const first = nodes[0];
+        if (first) {
+          follow.style.setProperty('--reply-thread', elbowPaint(elbowOwnColors(first, nodes[1])));
+        } else {
+          follow.style.removeProperty('--reply-thread');
+        }
+      }
+    }
+  }
+
+  function elbowOwnColors(node, next) {
+    if (!node) {
+      return ['#6e6e6e'];
+    }
+    if (node.classList.contains('node')) {
+      return elbowColors(next || node);
+    }
+    return elbowColors(node);
   }
 
   function arrowIcon() {
@@ -917,7 +943,7 @@
       row.dataset.tones = tones.join(',');
     }
     row.hidden = !releaseShown(row);
-    categories.forEach((tone) => {
+    KIND_ORDER.filter((tone) => categories.includes(tone)).forEach((tone) => {
       head.append(avatarNode('', tone));
     });
     const label = document.createElement('span');
