@@ -3,8 +3,8 @@ import * as vscode from 'vscode';
 import { adminSeal } from './seal';
 
 export interface SealActions {
-  copyMessages(from: string, to: string): Promise<string>;
-  clearMessages(channel: string): Promise<string>;
+  copyMessages(from: string, to: string, limit: number): Promise<string>;
+  clearMessages(channel: string, limit: number): Promise<string>;
   clearTables(key: string, password: string): Promise<{ text: string; ok: boolean }>;
 }
 
@@ -84,13 +84,13 @@ export class BetaSeal implements vscode.Disposable {
     if (row.type === 'copyMessages') {
       const from = typeof row.from === 'string' ? row.from : '';
       const to = typeof row.to === 'string' ? row.to : '';
-      const text = await this.actions.copyMessages(from, to).catch(() => 'Не удалось скопировать.');
+      const text = await this.actions.copyMessages(from, to, asCount(row.limit)).catch(() => 'Не удалось скопировать.');
       void this.panel.webview.postMessage({ type: 'copyResult', text });
       return;
     }
     if (row.type === 'clearMessages') {
       const channel = typeof row.channel === 'string' ? row.channel : '';
-      const text = await this.actions.clearMessages(channel).catch(() => 'Не удалось очистить.');
+      const text = await this.actions.clearMessages(channel, asCount(row.limit)).catch(() => 'Не удалось очистить.');
       void this.panel.webview.postMessage({ type: 'clearResult', text });
       return;
     }
@@ -191,6 +191,23 @@ function html(): string {
       background: var(--vscode-button-hoverBackground);
     }
     .discord-run:disabled { opacity: 0.6; cursor: default; }
+    .discord-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 14px;
+    }
+    .discord-actions label {
+      display: inline;
+      margin: 0;
+    }
+    .discord-actions input {
+      width: 5.5rem;
+      flex: 0 0 5.5rem;
+      text-align: center;
+    }
+    .discord-actions .discord-run { margin-top: 0; }
     .discord-result {
       margin: 10px 0 0;
       min-height: 1.2em;
@@ -292,12 +309,20 @@ function html(): string {
       <input id="copy-from" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
       <label for="copy-to">Куда</label>
       <input id="copy-to" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
-      <button id="copy-run" class="discord-run" type="button">Копировать</button>
+      <div class="discord-actions">
+        <label for="copy-count">Сообщений</label>
+        <input id="copy-count" type="number" min="1" max="100" step="1" value="10" inputmode="numeric" title="Сколько сообщений копировать, от 1 до 100" />
+        <button id="copy-run" class="discord-run" type="button">Копировать</button>
+      </div>
       <p id="copy-result" class="discord-result"></p>
       <h2>Очистка сообщений</h2>
       <label for="clear-channel">Канал</label>
       <input id="clear-channel" type="text" spellcheck="false" autocomplete="off" inputmode="numeric" />
-      <button id="clear-run" class="discord-run" type="button">Очистить</button>
+      <div class="discord-actions">
+        <label for="clear-count">Сообщений</label>
+        <input id="clear-count" type="number" min="1" max="100" step="1" value="10" inputmode="numeric" title="Сколько сообщений очистить, от 1 до 100" />
+        <button id="clear-run" class="discord-run" type="button">Очистить</button>
+      </div>
       <p id="clear-result" class="discord-result"></p>
     </div>
     <div id="wipe">
@@ -323,9 +348,11 @@ function html(): string {
     const discordBlock = document.getElementById('discord');
     const copyFrom = document.getElementById('copy-from');
     const copyTo = document.getElementById('copy-to');
+    const copyCount = document.getElementById('copy-count');
     const copyRun = document.getElementById('copy-run');
     const copyResult = document.getElementById('copy-result');
     const clearChannel = document.getElementById('clear-channel');
+    const clearCount = document.getElementById('clear-count');
     const clearRun = document.getElementById('clear-run');
     const clearResult = document.getElementById('clear-result');
     const wipeKey = document.getElementById('wipe-key');
@@ -402,11 +429,25 @@ function html(): string {
     }
     bindPasswordToggle(passwordInput, passwordToggle);
     bindPasswordToggle(wipePassword, wipePasswordToggle);
+    function messageCount(input) {
+      const raw = String(input.value).trim();
+      const parsed = Number(raw);
+      const next = raw !== '' && Number.isInteger(parsed) ? Math.min(100, Math.max(1, parsed)) : 10;
+      input.value = String(next);
+      return next;
+    }
+    function keepCount(input) {
+      input.addEventListener('wheel', (event) => event.preventDefault(), { passive: false });
+    }
+    keepCount(copyCount);
+    keepCount(clearCount);
     function setBusy(busy) {
       copyFrom.disabled = busy;
       copyTo.disabled = busy;
+      copyCount.disabled = busy;
       copyRun.disabled = busy;
       clearChannel.disabled = busy;
+      clearCount.disabled = busy;
       clearRun.disabled = busy;
       wipeKey.disabled = busy;
       wipePassword.disabled = busy;
@@ -419,12 +460,14 @@ function html(): string {
       vscode.postMessage({ type: 'copy', key: keyInput.value, password: passwordInput.value });
     });
     copyRun.addEventListener('click', () => {
+      const limit = messageCount(copyCount);
       setBusy(true);
-      vscode.postMessage({ type: 'copyMessages', from: copyFrom.value, to: copyTo.value });
+      vscode.postMessage({ type: 'copyMessages', from: copyFrom.value, to: copyTo.value, limit: limit });
     });
     clearRun.addEventListener('click', () => {
+      const limit = messageCount(clearCount);
       setBusy(true);
-      vscode.postMessage({ type: 'clearMessages', channel: clearChannel.value });
+      vscode.postMessage({ type: 'clearMessages', channel: clearChannel.value, limit: limit });
     });
     wipeRun.addEventListener('click', () => {
       setBusy(true);
@@ -495,6 +538,19 @@ function sealIcon(markup: string, mode: string): string {
 
 const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
 const EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m2 2 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function asCount(value: unknown): number {
+  if (typeof value === 'number' && Number.isInteger(value)) {
+    return value;
+  }
+  if (typeof value === 'string' && /^-?\d+$/.test(value)) {
+    const parsed = Number(value);
+    if (Number.isSafeInteger(parsed)) {
+      return parsed;
+    }
+  }
+  return 10;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {

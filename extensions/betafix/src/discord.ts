@@ -45,6 +45,8 @@ export interface Chip {
   profileName: string;
   profileId: string;
   profileUrl: string;
+  /** Discord `profile_alias`. Empty when the field is absent. */
+  profileAlias: string;
   mail: string;
   quote: string;
   tone: 'error' | 'idea' | 'talk';
@@ -342,6 +344,7 @@ export async function startThread(
 }
 
 const RECENT = 10;
+const RECENT_MAX = 100;
 const FILE_LIMIT = 10;
 const FILE_BYTES = 25 * 1024 * 1024;
 const CONTENT_LIMIT = 2000;
@@ -349,6 +352,19 @@ const RETRY_CAP_MS = 5000;
 const THREAD_PAGE_CAP = 100;
 const JSON_TIMEOUT_MS = 20_000;
 const FILE_TIMEOUT_MS = 60_000;
+
+function clampRecent(limit: number): number {
+  if (!Number.isInteger(limit)) {
+    return RECENT;
+  }
+  if (limit < 1) {
+    return 1;
+  }
+  if (limit > RECENT_MAX) {
+    return RECENT_MAX;
+  }
+  return limit;
+}
 
 export interface CopyReport {
   readFailed: boolean;
@@ -410,8 +426,13 @@ type MoveRoute =
   | { kind: 'bot' }
   | { kind: 'none' };
 
-/** Copies the 10 newest channel messages in date order, then every reply in their threads. */
-export async function copyRecentMessages(token: string, fromId: string, toId: string): Promise<CopyReport> {
+/** Copies the newest channel messages in date order, then every reply in their threads. */
+export async function copyRecentMessages(
+  token: string,
+  fromId: string,
+  toId: string,
+  limit = RECENT,
+): Promise<CopyReport> {
   const report: CopyReport = {
     readFailed: false,
     skipped: 0,
@@ -427,7 +448,7 @@ export async function copyRecentMessages(token: string, fromId: string, toId: st
     return { ...report, readFailed: true };
   }
   const params = new URLSearchParams();
-  params.set('limit', String(RECENT));
+  params.set('limit', String(clampRecent(limit)));
   const body = await readMessages(token, source, params);
   if (!body) {
     return { ...report, readFailed: true };
@@ -488,8 +509,12 @@ export async function copyRecentMessages(token: string, fromId: string, toId: st
   return report;
 }
 
-/** Deletes the 10 newest channel messages and the replies in their threads. */
-export async function clearRecentMessages(token: string, channelId: string): Promise<ClearReport> {
+/** Deletes the newest channel messages and the replies in their threads. */
+export async function clearRecentMessages(
+  token: string,
+  channelId: string,
+  limit = RECENT,
+): Promise<ClearReport> {
   const report: ClearReport = {
     readFailed: false,
     found: 0,
@@ -502,7 +527,7 @@ export async function clearRecentMessages(token: string, channelId: string): Pro
     return { ...report, readFailed: true };
   }
   const params = new URLSearchParams();
-  params.set('limit', String(RECENT));
+  params.set('limit', String(clampRecent(limit)));
   const body = await readMessages(token, channel, params);
   if (!body) {
     return { ...report, readFailed: true };
@@ -1753,6 +1778,7 @@ function talkChip(id: string, face: DiscordFace, text: string, timestamp: string
     profileName: '',
     profileId: '',
     profileUrl: '',
+    profileAlias: '',
     mail: '',
     quote: '',
     tone: 'talk',
@@ -1881,7 +1907,7 @@ function asChip(value: unknown): Chip | undefined {
     return releaseChip({ ...row, id });
   }
   if (title === ERROR_TITLE || title === IDEA_TITLE) {
-    const profile = profileOf(embed);
+    const profile = profileFrom(row.embeds, textOf(row.content));
     return {
       id: row.id,
       title,
@@ -1890,6 +1916,7 @@ function asChip(value: unknown): Chip | undefined {
       profileName: profile.name,
       profileId: profile.id,
       profileUrl: profile.url,
+      profileAlias: profile.alias,
       mail: fieldValue(embed?.fields, 'Почта для ответа'),
       quote: quoteAfter(textOf(embed?.description)),
       tone: title === IDEA_TITLE ? 'idea' : 'error',
@@ -1905,14 +1932,16 @@ function asChip(value: unknown): Chip | undefined {
   if (!reply) {
     return undefined;
   }
+  const profile = profileFrom(row.embeds, textOf(row.content));
   return {
     id: reply.id,
     title: '',
     recordId: '',
     screen: '',
-    profileName: '',
-    profileId: '',
-    profileUrl: '',
+    profileName: profile.name,
+    profileId: profile.id,
+    profileUrl: profile.url,
+    profileAlias: profile.alias,
     mail: '',
     quote: '',
     tone: 'talk',
@@ -1948,6 +1977,7 @@ function releaseChip(row: {
     profileName: '',
     profileId: '',
     profileUrl: '',
+    profileAlias: '',
     mail: '',
     quote: '',
     tone: 'talk',
@@ -2174,16 +2204,36 @@ function fieldByNames(fields: unknown, names: string[]): string {
   }
   const want = new Set(names.map(normFieldName));
   for (const field of fields) {
-    if (typeof field !== 'object' || field === null) {
+    const row = fieldRow(field);
+    if (!row || !want.has(row.name)) {
       continue;
     }
-    const row = field as { name?: unknown; value?: unknown };
-    if (typeof row.name !== 'string' || typeof row.value !== 'string') {
-      continue;
-    }
-    if (want.has(normFieldName(row.name))) {
-      return row.value.trim();
-    }
+    return row.value;
+  }
+  return '';
+}
+
+function fieldRow(field: unknown): { name: string; value: string } | undefined {
+  if (typeof field !== 'object' || field === null) {
+    return undefined;
+  }
+  const row = field as { name?: unknown; value?: unknown };
+  if (typeof row.name !== 'string') {
+    return undefined;
+  }
+  const value = scalar(row.value);
+  if (!value) {
+    return undefined;
+  }
+  return { name: normFieldName(row.name), value };
+}
+
+function scalar(value: unknown): string {
+  if (typeof value === 'string') {
+    return value.trim();
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return String(value);
   }
   return '';
 }
@@ -2192,27 +2242,124 @@ function normFieldName(value: string): string {
   return value.trim().toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ');
 }
 
+function profileFrom(embeds: unknown, content: string): {
+  name: string;
+  id: string;
+  url: string;
+  alias: string;
+} {
+  const parts: { description?: unknown; fields?: unknown }[] = [];
+  if (Array.isArray(embeds)) {
+    for (const item of embeds) {
+      if (typeof item === 'object' && item !== null) {
+        parts.push(item as { description?: unknown; fields?: unknown });
+      }
+    }
+  }
+  if (content.trim()) {
+    parts.push({ description: content });
+  }
+  let url = '';
+  let alias = '';
+  for (const part of parts) {
+    const profile = profileOf(part);
+    if (!url && profile.url) {
+      url = profile.url;
+    }
+    if (!alias && profile.alias) {
+      alias = profile.alias;
+    }
+    if (profile.id && profile.name) {
+      return {
+        name: profile.name,
+        id: profile.id,
+        url: profile.url || url,
+        alias: profile.alias || alias,
+      };
+    }
+  }
+  return { name: '', id: '', url: '', alias: '' };
+}
+
 function profileOf(embed: { description?: unknown; fields?: unknown } | undefined): {
   name: string;
   id: string;
   url: string;
+  alias: string;
 } {
   const fields = embed?.fields;
-  let name = fieldByNames(fields, ['Имя профиля', 'profile_name', 'Профиль']);
-  let id = fieldByNames(fields, ['id_profile', 'id profile', 'ID профиля']);
   const lines = [textOf(embed?.description), ...fieldTexts(fields)].join('\n');
-  if (!name || !id) {
-    name = name || metaLine(lines, /^profile_name:\s*(.*)$/im) || metaLine(lines, /^имя профиля:\s*(.*)$/im);
-    id = id || metaLine(lines, /^id_profile:\s*(.*)$/im);
-  }
+  const packed = profilePacked(lines);
+  const name =
+    filledField(fields, ['profile_name', 'Имя профиля', 'Профиль']) ||
+    labeledValue(lines, 'profile_name') ||
+    labeledValue(lines, 'имя профиля') ||
+    packed.name;
+  const id =
+    filledField(fields, ['id_profile', 'id profile', 'ID профиля', 'ID пользователя']) ||
+    labeledValue(lines, 'id_profile') ||
+    labeledValue(lines, 'id профиля') ||
+    labeledValue(lines, 'id пользователя') ||
+    packed.id;
   const url =
-    httpUrl(fieldByNames(fields, ['Ссылка на профиль', 'profile_url', 'profile link'])) ||
-    httpUrl(metaLine(lines, /^profile_url:\s*(.*)$/im)) ||
-    httpUrl(metaLine(lines, /^ссылка на профиль:\s*(.*)$/im));
-  if (!name || name === '—' || !id || id === '—') {
-    return { name: '', id: '', url: '' };
+    httpUrl(filledField(fields, ['profile_url', 'Ссылка на профиль', 'profile link'])) ||
+    httpUrl(labeledValue(lines, 'profile_url')) ||
+    httpUrl(labeledValue(lines, 'ссылка на профиль')) ||
+    httpUrl(packed.url);
+  const alias =
+    filledField(fields, ['profile_alias', 'alias']) ||
+    labeledValue(lines, 'profile_alias') ||
+    packed.alias;
+  if (!name || !id) {
+    return { name: '', id: '', url: '', alias: '' };
   }
-  return { name, id, url };
+  return { name, id, url, alias };
+}
+
+function profilePacked(text: string): { name: string; id: string; url: string; alias: string } {
+  const empty = { name: '', id: '', url: '', alias: '' };
+  const start = text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start < 0 || end <= start) {
+    return empty;
+  }
+  try {
+    const parsed = JSON.parse(text.slice(start, end + 1)) as Record<string, unknown>;
+    const id = present(scalar(parsed.id_profile));
+    const name = present(scalar(parsed.profile_name));
+    if (!id || !name) {
+      return empty;
+    }
+    return {
+      id,
+      name,
+      url: present(scalar(parsed.profile_url)),
+      alias: present(scalar(parsed.profile_alias)),
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function labeledValue(text: string, key: string): string {
+  const name = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const match = new RegExp('(?:^|[\\s,{])' + name + '\\s*[:=]\\s*["\']?([^\\n,"\'{}]+)', 'i').exec(text);
+  return present(match?.[1] || '');
+}
+
+function present(value: string): string {
+  const text = value.trim().replace(/[,\s]+$/, '');
+  return !text || text === '—' ? '' : text;
+}
+
+function filledField(fields: unknown, names: string[]): string {
+  for (const name of names) {
+    const value = fieldByNames(fields, [name]);
+    if (value && value !== '—') {
+      return value;
+    }
+  }
+  return '';
 }
 
 function httpUrl(value: string): string {

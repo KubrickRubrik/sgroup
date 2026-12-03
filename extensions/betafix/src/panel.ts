@@ -647,8 +647,8 @@ class BetaSession implements vscode.Disposable {
   private openSeal(): void {
     if (!this.seal) {
       this.seal = new BetaSeal(this.extensionUri, {
-        copyMessages: (from, to) => this.copyDiscordMessages(from, to),
-        clearMessages: (channel) => this.clearDiscordMessages(channel),
+        copyMessages: (from, to, limit) => this.copyDiscordMessages(from, to, limit),
+        clearMessages: (channel, limit) => this.clearDiscordMessages(channel, limit),
         clearTables: (key, password) => this.clearBetaTables(key, password),
       });
     }
@@ -656,7 +656,7 @@ class BetaSession implements vscode.Disposable {
     this.seal.setProjectReady(this.token !== '');
   }
 
-  private async copyDiscordMessages(from: string, to: string): Promise<string> {
+  private async copyDiscordMessages(from: string, to: string, limit: number): Promise<string> {
     const source = from.trim();
     const target = to.trim();
     if (!/^\d{5,}$/.test(source) || !/^\d{5,}$/.test(target)) {
@@ -675,11 +675,11 @@ class BetaSession implements vscode.Disposable {
     if (!this.token) {
       return 'Проект не выбран.';
     }
-    const report = await copyRecentMessages(this.token, source, target);
+    const report = await copyRecentMessages(this.token, source, target, limit);
     return this.disposed ? '' : formatCopyReport(report);
   }
 
-  private async clearDiscordMessages(channel: string): Promise<string> {
+  private async clearDiscordMessages(channel: string, limit: number): Promise<string> {
     const id = channel.trim();
     if (!/^\d{5,}$/.test(id)) {
       return 'Нужен id канала Discord.';
@@ -694,7 +694,7 @@ class BetaSession implements vscode.Disposable {
     if (!this.token) {
       return 'Проект не выбран.';
     }
-    const report = await clearRecentMessages(this.token, id);
+    const report = await clearRecentMessages(this.token, id, limit);
     return this.disposed ? '' : formatClearReport(report);
   }
 
@@ -2358,7 +2358,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
               <span class="bf-talk-switch-ui" aria-hidden="true"></span>
             </label>
             <label class="bf-talk-switch">
-              <span class="bf-talk-switch-name">Благодарность</span>
+              <span class="bf-talk-switch-name">Отметить пользователей</span>
               <input id="bf-talk-thanks" type="checkbox" checked disabled />
               <span class="bf-talk-switch-ui" aria-hidden="true"></span>
             </label>
@@ -2384,6 +2384,10 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
             <div id="bf-talk-bar" class="bf-overlay" hidden><div id="bf-talk-thumb" class="bf-overlay-thumb"></div></div>
           </div>
           <button id="bf-talk-send" type="button" disabled aria-label="Отправить"></button>
+        </div>
+        <div id="bf-talk-thanks-row" class="bf-talk-thanks" hidden role="group" aria-label="Благодарность">
+          <span id="bf-talk-thanks-icon" class="bf-talk-thanks-icon" aria-hidden="true"></span>
+          <div id="bf-talk-thanks-chips" class="bf-talk-thanks-chips"></div>
         </div>
       </form>
     </section>
