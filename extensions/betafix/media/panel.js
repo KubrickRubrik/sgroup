@@ -61,6 +61,7 @@
   const settingsButton = document.getElementById('toolbar-settings');
   const notices = document.getElementById('bf-notices');
   const talkForm = document.getElementById('bf-talk');
+  const talkSwitches = document.getElementById('bf-talk-switches');
   const talkTargets = document.getElementById('bf-talk-targets');
   const talkFix = document.getElementById('bf-talk-fix');
   const talkRelease = document.getElementById('bf-talk-release');
@@ -127,6 +128,9 @@
   let sortOldest = false;
   let admins = [];
   let projects = [];
+  let canEditProjects = false;
+  let canWriteRelease = false;
+  let projectEditBusy = false;
   let activeProfileId = null;
   let activeProjectId = null;
   let pendingProfile = null;
@@ -1737,7 +1741,7 @@
     if (!talkThanksRow || !talkThanksChips) {
       return;
     }
-    const releaseOn = !!(talkFix && talkFix.checked && !talkFix.disabled);
+    const releaseOn = canWriteRelease && !!(talkFix && talkFix.checked && !talkFix.disabled);
     const thanksOn = !!(talkThanks && talkThanks.checked && !talkThanks.disabled);
     const profiles = releaseOn && thanksOn ? thanksProfiles() : [];
     paintThanksIcon();
@@ -1925,8 +1929,27 @@
     });
   }
 
+  function applyReleaseSwitches() {
+    if (talkSwitches) {
+      talkSwitches.hidden = !canWriteRelease;
+    }
+    if (!canWriteRelease && talkFix) {
+      talkFix.checked = false;
+    }
+    syncDialogAvailability();
+  }
+
   function syncFixAvailability() {
     if (!talkFix) {
+      return;
+    }
+    if (!canWriteRelease) {
+      talkFix.disabled = true;
+      talkFix.checked = false;
+      const label = talkFix.closest('label');
+      if (label) {
+        label.title = '';
+      }
       return;
     }
     const blocked = plainTalkSelected();
@@ -2038,7 +2061,7 @@
       return;
     }
     const dialogOn = !!(talkDialog && talkDialog.checked && !talkDialog.disabled);
-    const releaseOn = !!(talkFix && talkFix.checked && !talkFix.disabled);
+    const releaseOn = canWriteRelease && !!(talkFix && talkFix.checked && !talkFix.disabled);
     if (releaseOn && replyTargets.some((item) => parentShowsReleaseFix(item.id))) {
       showNotice('Одному из сообщений в ответах уже сообщен релизный фикс', 'error');
       return;
@@ -2062,7 +2085,7 @@
       type: 'send',
       text: talkInput.value,
       targetIds: replyTargets.map((item) => item.id),
-      betaFix: !!(talkFix && talkFix.checked && !talkFix.disabled),
+      betaFix: canWriteRelease && !!(talkFix && talkFix.checked && !talkFix.disabled),
       publish: !!(talkPublish && talkPublish.checked && !talkPublish.disabled),
       release: !!(talkRelease && talkRelease.checked && !talkRelease.disabled),
       thanks: !!(talkThanks && talkThanks.checked && !talkThanks.disabled),
@@ -2786,26 +2809,199 @@
   function renderProjects() {
     projectList.replaceChildren();
     projects.forEach((project) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'bf-row' + (project.id === activeProjectId ? ' is-active' : '');
-      row.textContent = project.title || 'Проект ' + project.id;
-      row.addEventListener('click', (event) => {
+      const row = document.createElement('div');
+      row.className = 'bf-project-row' + (project.id === activeProjectId ? ' is-active' : '');
+      const name = document.createElement('button');
+      name.type = 'button';
+      name.className = 'bf-project-name';
+      name.textContent = project.title || 'Проект ' + project.id;
+      name.addEventListener('click', (event) => {
         event.stopPropagation();
         closeMenus();
         if (project.id !== activeProjectId) {
           vscode.postMessage({ type: 'selectProject', id: project.id });
         }
       });
+      row.append(name);
+      if (canEditProjects) {
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'bf-project-edit';
+        edit.title = 'Редактировать проект';
+        edit.setAttribute('aria-label', 'Редактировать проект');
+        edit.textContent = '✎';
+        edit.addEventListener('click', (event) => {
+          event.stopPropagation();
+          closeMenus();
+          vscode.postMessage({ type: 'editProject', id: project.id });
+        });
+        row.append(edit);
+      }
       projectList.append(row);
     });
     updateOverlay(projectList, projectBar, projectThumb);
+  }
+
+  function closeProjectEdit() {
+    projectEditBusy = false;
+    document.getElementById('project-edit-backdrop')?.remove();
+  }
+
+  function showProjectEditError(text) {
+    const panel = document.getElementById('project-edit-panel');
+    if (!(panel instanceof HTMLElement)) {
+      return;
+    }
+    projectEditBusy = false;
+    panel.classList.remove('is-busy');
+    const save = panel.querySelector('.bf-project-save');
+    if (save instanceof HTMLButtonElement) {
+      save.disabled = false;
+    }
+    const error = panel.querySelector('.bf-project-error');
+    if (error instanceof HTMLElement) {
+      error.hidden = !text;
+      error.textContent = text || '';
+    }
+  }
+
+  function markProjectField(input, invalid) {
+    const label = input.closest('.bf-project-field');
+    if (label instanceof HTMLElement) {
+      label.classList.toggle('has-error', invalid);
+    }
+  }
+
+  function openProjectEdit(message) {
+    if (projectEditBusy) {
+      return;
+    }
+    closeProjectEdit();
+    const id = typeof message.id === 'number' ? message.id : 0;
+    if (!id) {
+      return;
+    }
+    const backdrop = document.createElement('div');
+    backdrop.id = 'project-edit-backdrop';
+    backdrop.className = 'bf-project-backdrop';
+    const panel = document.createElement('form');
+    panel.id = 'project-edit-panel';
+    panel.className = 'bf-project-panel';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Проект';
+    panel.append(heading);
+
+    function field(labelText, value, password) {
+      const label = document.createElement('label');
+      label.className = 'bf-project-field';
+      label.append(document.createTextNode(labelText));
+      const input = document.createElement('input');
+      input.type = password ? 'password' : 'text';
+      input.spellcheck = false;
+      input.autocomplete = password ? 'new-password' : 'off';
+      input.value = typeof value === 'string' ? value : '';
+      label.append(input);
+      panel.append(label);
+      input.addEventListener('input', () => markProjectField(input, false));
+      return input;
+    }
+
+    const nameInput = field('Название проекта', message.title, false);
+    const bugsInput = field('ID канала Баги', message.idChannel, false);
+    const fixInput = field('ID канала Релизный фикс', message.idChannelFix, false);
+    bugsInput.inputMode = 'numeric';
+    fixInput.inputMode = 'numeric';
+    const tokenInput = field('Токен бота', message.token, true);
+
+    const error = document.createElement('p');
+    error.className = 'error bf-project-error';
+    error.hidden = true;
+    panel.append(error);
+
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'bf-project-save';
+    save.textContent = 'Сохранить';
+    panel.append(save);
+
+    function fail(input, text) {
+      markProjectField(input, true);
+      error.hidden = false;
+      error.textContent = text;
+      input.focus();
+    }
+
+    panel.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (projectEditBusy) {
+        return;
+      }
+      error.hidden = true;
+      error.textContent = '';
+      [nameInput, bugsInput, fixInput, tokenInput].forEach((input) => markProjectField(input, false));
+      const name = nameInput.value.trim();
+      const bugs = bugsInput.value.trim();
+      const fix = fixInput.value.trim();
+      const token = tokenInput.value.trim();
+      if (!name) {
+        fail(nameInput, 'Введите название');
+        return;
+      }
+      if (!/^\d{5,}$/.test(bugs)) {
+        fail(bugsInput, 'Нужен id канала Discord.');
+        return;
+      }
+      if (!/^\d{5,}$/.test(fix)) {
+        fail(fixInput, 'Нужен id канала Discord.');
+        return;
+      }
+      if (bugs === fix) {
+        fail(fixInput, 'Нужны два разных канала.');
+        return;
+      }
+      if (!token || /[\r\n]/.test(token)) {
+        fail(tokenInput, 'Введите токен бота');
+        return;
+      }
+      projectEditBusy = true;
+      panel.classList.add('is-busy');
+      save.disabled = true;
+      vscode.postMessage({
+        type: 'saveProject',
+        id: id,
+        title: name,
+        idChannel: bugs,
+        idChannelFix: fix,
+        token: token,
+      });
+    });
+
+    let pressed = false;
+    backdrop.addEventListener('mousedown', (event) => {
+      pressed = event.target === backdrop;
+    });
+    backdrop.addEventListener('click', (event) => {
+      if (projectEditBusy) {
+        pressed = false;
+        return;
+      }
+      if (pressed && event.target === backdrop) {
+        closeProjectEdit();
+      }
+      pressed = false;
+    });
+    backdrop.append(panel);
+    document.body.append(backdrop);
+    nameInput.focus();
+    nameInput.select();
   }
 
   function showShell(message) {
     sessionOn = true;
     admins = Array.isArray(message.admins) ? message.admins : [];
     projects = Array.isArray(message.projects) ? message.projects : [];
+    canEditProjects = message.canEditProjects === true;
+    canWriteRelease = message.canWriteRelease === true;
     activeProfileId = typeof message.activeProfileId === 'number' ? message.activeProfileId : null;
     activeProjectId = typeof message.activeProjectId === 'number' ? message.activeProjectId : null;
     pendingProfile = null;
@@ -2847,6 +3043,7 @@
     applyLocks();
     closeMenus();
     paintChrome();
+    applyReleaseSwitches();
     applyReleaseFilter();
     syncCollapse();
   }
@@ -3526,6 +3723,18 @@
     }
     if (message.type === 'shell') {
       showShell(message);
+      return;
+    }
+    if (message.type === 'projectEdit') {
+      openProjectEdit(message);
+      return;
+    }
+    if (message.type === 'projectEditSaved') {
+      closeProjectEdit();
+      return;
+    }
+    if (message.type === 'projectEditError') {
+      showProjectEditError(typeof message.message === 'string' ? message.message : '');
       return;
     }
     if (message.type === 'fonts') {

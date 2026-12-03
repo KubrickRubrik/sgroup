@@ -4,10 +4,24 @@ export interface AdminProfile {
   id: number;
   id_profile: number;
   nickname: string;
-  role: number;
+  /** beta_feedback_admin.family. Project edit needs owner. */
+  family: string;
+  /** beta_feedback_admin.level. Project edit needs 1. */
+  level: number;
   active: boolean;
   /** Discord user id. Empty when the profile has no linked account. */
   id_discord_profile: string;
+}
+
+/** Pencil and update_beta_project: owner with level 1, linked to the project on the server. */
+export function isProjectOwner(admin: Pick<AdminProfile, 'family' | 'level'>): boolean {
+  return admin.family.trim().toLowerCase() === 'owner' && admin.level === 1;
+}
+
+/** Composer switches and insert_beta_fix: owner-1 or admin-1. */
+export function isReleaseWriter(admin: Pick<AdminProfile, 'family' | 'level'>): boolean {
+  const family = admin.family.trim().toLowerCase();
+  return admin.level === 1 && (family === 'owner' || family === 'admin');
 }
 
 export interface LinkRow {
@@ -282,6 +296,56 @@ export async function setBetaFixFlag(
   return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
 }
 
+export interface BetaProjectUpdate {
+  id: number;
+  title: string;
+  id_channel: string;
+  id_channel_fix: string;
+  token: string;
+}
+
+export type UpdateProjectResult =
+  | { ok: true }
+  | { ok: false; reason: 'rejected' | 'unavailable' };
+
+export async function updateBetaProject(
+  key: string,
+  adminHash: string,
+  row: BetaProjectUpdate,
+): Promise<UpdateProjectResult> {
+  const title = row.title.trim();
+  const channel = row.id_channel.trim();
+  const fix = row.id_channel_fix.trim();
+  const token = row.token.trim();
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash)) {
+    return { ok: false, reason: 'rejected' };
+  }
+  if (
+    !Number.isSafeInteger(row.id) ||
+    row.id < 1 ||
+    !title ||
+    !token ||
+    /[\r\n]/.test(token) ||
+    !/^\d{5,}$/.test(channel) ||
+    !/^\d{5,}$/.test(fix) ||
+    channel === fix
+  ) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  const result = await write(key, '/rpc/update_beta_project', {
+    p_key: adminHash,
+    p_id: row.id,
+    p_title: title,
+    p_id_channel: channel,
+    p_id_channel_fix: fix,
+    p_token: token,
+  });
+  if (!result.ok) {
+    return { ok: false, reason: failureReason(result.status) };
+  }
+  return { ok: true };
+}
+
 export type ClearBetaResult =
   | { ok: true }
   | { ok: false; reason: 'rejected' | 'unavailable' };
@@ -464,7 +528,8 @@ function asAdmin(value: unknown): AdminProfile | undefined {
     id,
     id_profile: idProfile,
     nickname: typeof row.nickname === 'string' ? row.nickname : '',
-    role: asInt(row.role) ?? 0,
+    family: typeof row.family === 'string' ? row.family : '',
+    level: asInt(row.level) ?? 0,
     active: row.active === true,
     id_discord_profile: asSnowflake(row.id_discord_profile),
   };

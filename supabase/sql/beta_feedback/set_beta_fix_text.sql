@@ -1,0 +1,40 @@
+-- Запускать этот файл целиком в SQL Editor.
+-- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
+create or replace function public.set_beta_fix_text(
+  p_key text,
+  p_fix_id bigint,
+  p_text text,
+  p_dialog text
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_project bigint;
+  v_text text := btrim(coalesce(p_text, ''));
+  v_dialog text := nullif(btrim(coalesce(p_dialog, '')), '');
+begin
+  if p_fix_id is null or v_text = '' or char_length(v_text) > 8000 then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  if v_dialog is not null and char_length(v_dialog) > 1024 then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  select id_project into v_project
+  from public.beta_feedback_fixes
+  where fix_id = p_fix_id;
+  if v_project is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  perform private.beta_begin_write(p_key, v_project);
+  update public.beta_feedback_fixes
+  set text = v_text,
+      dialog = v_dialog
+  where fix_id = p_fix_id;
+end;
+$$;
+revoke all on function public.set_beta_fix_text(text, bigint, text, text) from public;
+grant execute on function public.set_beta_fix_text(text, bigint, text, text) to anon, authenticated, service_role;
+notify pgrst, 'reload schema';

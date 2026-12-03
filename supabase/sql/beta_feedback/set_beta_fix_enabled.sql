@@ -1,0 +1,33 @@
+-- Запускать этот файл целиком в SQL Editor.
+-- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
+create or replace function public.set_beta_fix_enabled(
+  p_key text,
+  p_fix_id bigint,
+  p_enabled boolean
+)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_project bigint;
+begin
+  if p_fix_id is null or p_enabled is null then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  select id_project into v_project
+  from public.beta_feedback_fixes
+  where fix_id = p_fix_id;
+  if v_project is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  perform private.beta_begin_write(p_key, v_project);
+  update public.beta_feedback_fixes
+  set enabled = p_enabled
+  where fix_id = p_fix_id;
+end;
+$$;
+revoke all on function public.set_beta_fix_enabled(text, bigint, boolean) from public;
+grant execute on function public.set_beta_fix_enabled(text, bigint, boolean) to anon, authenticated, service_role;
+notify pgrst, 'reload schema';

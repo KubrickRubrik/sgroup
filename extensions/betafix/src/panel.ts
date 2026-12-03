@@ -53,10 +53,13 @@ import {
   createAdminProfile,
   insertBetaFix,
   listActiveAdmins,
+  isProjectOwner,
+  isReleaseWriter,
   loadSession,
   setBetaFixEnabled,
   setBetaFixFlag,
   setBetaFixText,
+  updateBetaProject,
   type AdminListItem,
   type SessionResult,
 } from './supabase';
@@ -75,6 +78,12 @@ const CREATE_FAILED = 'Не удалось создать профиль';
 const CREATE_ORPHAN = 'Профиль остался в таблице без связи с проектом 1';
 const PROFILE_ERROR = 'Не удалось обновить профиль';
 const NO_PROJECTS = 'Нет доступных проектов';
+const PROJECT_NAME_EMPTY = 'Введите название';
+const PROJECT_TOKEN_EMPTY = 'Введите токен бота';
+const PROJECT_CHANNEL = 'Нужен id канала Discord.';
+const PROJECT_CHANNELS = 'Нужны два разных канала.';
+const PROJECT_SAVE_FAILED = 'Не удалось сохранить.';
+const HASH_REJECTED = 'хеш не подошёл';
 const NO_DATA = 'Нет данных для загрузки';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
 const SEND_ERROR = 'Не всё записалось';
@@ -85,6 +94,7 @@ const TEXT_LONG = 'Текст длиннее 8000 символов';
 const EDIT_FAILED = 'Не удалось изменить текст';
 const NO_REPORT_ID = 'Нет ID отчёта';
 const PLAIN_MESSAGE = 'Релизный фикс нельзя включить, пока в ответах есть обычное сообщение';
+const RELEASE_DENIED = 'Релизный фикс недоступен.';
 const ALREADY_FIX = 'Одному из сообщений в ответах уже сообщен релизный фикс';
 const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
 const PUBLISH_FAILED = 'Не удалось изменить публикацию';
@@ -108,6 +118,8 @@ interface ShellMessage {
   activeProfileId: number;
   projects: { id: number; title: string }[];
   activeProjectId: number | null;
+  canEditProjects: boolean;
+  canWriteRelease: boolean;
   fonts: FontView;
   locks: string[];
   loadedThreadIds: string[];
@@ -136,7 +148,10 @@ type ViewMessage =
   | { type: 'fonts'; fonts: FontView }
   | { type: 'locks'; locks: string[] }
   | { type: 'profileKey'; error: string }
-  | { type: 'refreshing'; active: boolean };
+  | { type: 'refreshing'; active: boolean }
+  | { type: 'projectEdit'; id: number; title: string; idChannel: string; idChannelFix: string; token: string }
+  | { type: 'projectEditSaved' }
+  | { type: 'projectEditError'; message: string };
 
 interface ThreadState {
   replies: Reply[];
@@ -190,7 +205,7 @@ class BetaSession implements vscode.Disposable {
   private guildId = '';
   private token = '';
   private key = '';
-  /** SHA-256 of the publishable key and password. Sent only to insert-beta-fix. */
+  /** SHA-256 of the publishable key and password. Sent with writes that check the admin hash. */
   private adminHash = '';
   /** Publishable key already known on this machine. A different login key must not reuse its project. */
   private rememberedKey = '';
@@ -330,6 +345,20 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'selectProject') {
       await this.selectProject(asInt(row.id));
+      return;
+    }
+    if (row.type === 'editProject') {
+      this.openProjectEdit(asInt(row.id));
+      return;
+    }
+    if (row.type === 'saveProject') {
+      await this.saveProject(
+        asInt(row.id),
+        typeof row.title === 'string' ? row.title : '',
+        typeof row.idChannel === 'string' ? row.idChannel : '',
+        typeof row.idChannelFix === 'string' ? row.idChannelFix : '',
+        typeof row.token === 'string' ? row.token : '',
+      );
       return;
     }
     if (row.type === 'toggleLock' && typeof row.id === 'string') {
@@ -733,6 +762,90 @@ class BetaSession implements vscode.Disposable {
       return { text: 'хеш не подошёл', ok: false };
     }
     return { text: 'Не удалось очистить.', ok: false };
+  }
+
+  private openProjectEdit(id: number | null): void {
+    const session = this.session;
+    if (!session || !isProjectOwner(session.admin) || id === null) {
+      return;
+    }
+    const project = session.projects.find((item) => item.id === id);
+    if (!project) {
+      return;
+    }
+    this.post({
+      type: 'projectEdit',
+      id: project.id,
+      title: project.title,
+      idChannel: project.id_channel,
+      idChannelFix: project.id_channel_fix,
+      token: project.token,
+    });
+  }
+
+  private async saveProject(
+    id: number | null,
+    title: string,
+    channel: string,
+    fix: string,
+    token: string,
+  ): Promise<void> {
+    const session = this.session;
+    if (!session || !isProjectOwner(session.admin) || id === null || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'projectEditError', message: HASH_REJECTED });
+      return;
+    }
+    const project = session.projects.find((item) => item.id === id);
+    if (!project) {
+      this.post({ type: 'projectEditError', message: HASH_REJECTED });
+      return;
+    }
+    const nextTitle = title.trim();
+    const nextChannel = channel.trim();
+    const nextFix = fix.trim();
+    const nextToken = token.trim();
+    const invalid = projectFieldError(nextTitle, nextChannel, nextFix, nextToken);
+    if (invalid) {
+      this.post({ type: 'projectEditError', message: invalid });
+      return;
+    }
+    const saved = await updateBetaProject(this.key, this.adminHash, {
+      id: project.id,
+      title: nextTitle,
+      id_channel: nextChannel,
+      id_channel_fix: nextFix,
+      token: nextToken,
+    });
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      this.post({
+        type: 'projectEditError',
+        message: saved.reason === 'rejected' ? HASH_REJECTED : PROJECT_SAVE_FAILED,
+      });
+      return;
+    }
+    const feedChanged =
+      project.id_channel !== nextChannel || project.id_channel_fix !== nextFix || project.token !== nextToken;
+    const active = this.prefs.activeProjectId === project.id;
+    project.title = nextTitle;
+    project.id_channel = nextChannel;
+    project.id_channel_fix = nextFix;
+    project.token = nextToken;
+    const stored = await this.persist();
+    if (this.disposed) {
+      return;
+    }
+    this.postShell();
+    if (!stored) {
+      this.post({ type: 'projectEditError', message: PROFILE_ERROR });
+      return;
+    }
+    this.post({ type: 'projectEditSaved' });
+    if (active && feedChanged) {
+      await this.reloadChannel();
+    }
   }
 
   private async selectProject(id: number | null): Promise<void> {
@@ -1484,6 +1597,10 @@ class BetaSession implements vscode.Disposable {
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
     const discordBody = face ? text : `${nick}\n${text}`;
     if (betaFix) {
+      if (!isReleaseWriter(this.session.admin)) {
+        this.post({ type: 'sendResult', accepted: false, notice: RELEASE_DENIED });
+        return;
+      }
       if (this.plainTalk(ids)) {
         this.post({ type: 'sendResult', accepted: false, notice: PLAIN_MESSAGE });
         return;
@@ -2171,6 +2288,8 @@ class BetaSession implements vscode.Disposable {
       activeProfileId: session.admin.id_profile,
       projects: session.projects.map((project) => ({ id: project.id, title: project.title })),
       activeProjectId: this.prefs.activeProjectId,
+      canEditProjects: isProjectOwner(session.admin),
+      canWriteRelease: isReleaseWriter(session.admin),
       fonts: fontsOf(this.prefs),
       locks: [...this.prefs.locks],
       loadedThreadIds: [...this.threads.keys()],
@@ -2346,7 +2465,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <form id="bf-talk" class="bf-talk" hidden>
         <div class="bf-talk-source">
           <div id="bf-talk-targets" class="bf-talk-targets" hidden></div>
-          <div class="bf-talk-switches">
+          <div id="bf-talk-switches" class="bf-talk-switches" hidden>
             <label class="bf-talk-switch">
               <span class="bf-talk-switch-name">Релизный фикс</span>
               <input id="bf-talk-fix" type="checkbox" />
@@ -2540,6 +2659,22 @@ function formatClearReport(report: ClearReport): string {
     return 'Не удалось прочитать канал.';
   }
   return `Удалено ${report.deleted} из ${report.found}. Ответов в ветках: ${report.repliesDeleted}. Ошибок: ${report.failed}.`;
+}
+
+function projectFieldError(title: string, channel: string, fix: string, token: string): string {
+  if (!title) {
+    return PROJECT_NAME_EMPTY;
+  }
+  if (!/^\d{5,}$/.test(channel) || !/^\d{5,}$/.test(fix)) {
+    return PROJECT_CHANNEL;
+  }
+  if (channel === fix) {
+    return PROJECT_CHANNELS;
+  }
+  if (!token || /[\r\n]/.test(token)) {
+    return PROJECT_TOKEN_EMPTY;
+  }
+  return '';
 }
 
 function asInt(value: unknown): number | null {

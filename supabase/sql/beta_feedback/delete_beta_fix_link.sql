@@ -1,0 +1,34 @@
+-- Запускать этот файл целиком в SQL Editor.
+-- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
+create or replace function public.delete_beta_fix_link(p_key text, p_id bigint)
+returns void
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_fix_id bigint;
+  v_project bigint;
+begin
+  if p_id is null then
+    raise exception 'bad payload' using errcode = '22023';
+  end if;
+  select fix_id into v_fix_id
+  from public.beta_feedback_fixes_links
+  where id = p_id;
+  if v_fix_id is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  select id_project into v_project
+  from public.beta_feedback_fixes
+  where fix_id = v_fix_id;
+  if v_project is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  perform private.beta_begin_write(p_key, v_project);
+  delete from public.beta_feedback_fixes_links where id = p_id;
+end;
+$$;
+revoke all on function public.delete_beta_fix_link(text, bigint) from public;
+grant execute on function public.delete_beta_fix_link(text, bigint) to anon, authenticated, service_role;
+notify pgrst, 'reload schema';
