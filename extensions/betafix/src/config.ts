@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { DiscordFace, DiscordHook } from './discord';
-import type { AdminProfile, LinkRow, ProjectRow } from './supabase';
+import type { AdminProfile, ProjectRow, RuleRow } from './supabase';
 
 const FONT_MIN = 0.6;
 const FONT_MAX = 2;
@@ -31,7 +31,7 @@ export interface ProfilePrefs {
 
 export interface BetaConfig {
   admin: AdminProfile;
-  links: LinkRow[];
+  rules: RuleRow[];
   projects: ProjectRow[];
   activeProjectId: number | null;
   profiles: Record<string, ProfilePrefs>;
@@ -158,6 +158,15 @@ export async function writeConfig(folder: vscode.Uri, config: BetaConfig): Promi
   await vscode.workspace.fs.createDirectory(dir);
   const body = `${JSON.stringify(config, null, 2)}\n`;
   await vscode.workspace.fs.writeFile(configUri(folder), new TextEncoder().encode(body));
+}
+
+/** Drops the saved session file. Secrets and the admin hash live outside it. */
+export async function deleteConfig(folder: vscode.Uri): Promise<void> {
+  try {
+    await vscode.workspace.fs.delete(configUri(folder));
+  } catch {
+    // The file is already gone.
+  }
 }
 
 /** Removes a publishable key left in the workspace file. Other fields stay. */

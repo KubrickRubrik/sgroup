@@ -1,5 +1,5 @@
 -- Запускать этот файл целиком в SQL Editor.
--- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
+-- Вызов с publishable-ключом (роль anon). Запись пускает хеш админа с family write_fix на проекте.
 create or replace function public.insert_beta_fix_link(
   p_key text,
   p_fix_id bigint,
@@ -21,6 +21,9 @@ begin
   from public.beta_feedback_fixes
   where fix_id = p_fix_id;
   if v_project is null then
+    raise exception 'admin key rejected' using errcode = '42501';
+  end if;
+  if not private.beta_has_family(p_key, v_project, 'write_fix') then
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   perform private.beta_begin_write(p_key, v_project);

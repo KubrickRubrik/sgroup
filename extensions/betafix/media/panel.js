@@ -128,8 +128,9 @@
   let sortOldest = false;
   let admins = [];
   let projects = [];
-  let canEditProjects = false;
-  let canWriteRelease = false;
+  let canManageProjectIds = new Set();
+  let canWriteMessage = false;
+  let canWriteFix = false;
   let projectEditBusy = false;
   let activeProfileId = null;
   let activeProjectId = null;
@@ -454,7 +455,13 @@
     loginSpin.hidden = !busy;
     authError.hidden = !error;
     authError.textContent = error || '';
-    if (typeof key === 'string' && key && !keyInput.value) {
+    if (key === '') {
+      keyInput.value = '';
+      passwordInput.value = '';
+      nicknameInput.value = '';
+      discordInput.value = '';
+      keyInput.focus();
+    } else if (typeof key === 'string' && key && !keyInput.value) {
       keyInput.value = key;
       passwordInput.focus();
     }
@@ -990,13 +997,13 @@
     const line = document.createElement('div');
     line.className = 'release-line';
     line.append(head);
-    if (release.fixId >= 1 && (release.release === true || release.release === false)) {
+    if (canWriteFix && release.fixId >= 1 && (release.release === true || release.release === false)) {
       line.append(releaseFlagButton(chip, release, 'release'));
     }
-    if (release.fixId >= 1 && (release.thanks === true || release.thanks === false)) {
+    if (canWriteFix && release.fixId >= 1 && (release.thanks === true || release.thanks === false)) {
       line.append(releaseFlagButton(chip, release, 'thanks'));
     }
-    if (release.fixId >= 1 && (release.enabled === true || release.enabled === false)) {
+    if (canWriteFix && release.fixId >= 1 && (release.enabled === true || release.enabled === false)) {
       line.append(releasePublishButton(chip, release));
     }
     main.append(line);
@@ -1029,6 +1036,9 @@
     }
     releaseById.set(chip.id, chip);
     row.addEventListener('contextmenu', (event) => {
+      if (!canWriteFix) {
+        return;
+      }
       const current = releaseById.get(chip.id);
       const fixId = current && current.release ? current.release.fixId : 0;
       if (!(fixId >= 1)) {
@@ -1741,7 +1751,7 @@
     if (!talkThanksRow || !talkThanksChips) {
       return;
     }
-    const releaseOn = canWriteRelease && !!(talkFix && talkFix.checked && !talkFix.disabled);
+    const releaseOn = canWriteFix && !!(talkFix && talkFix.checked);
     const thanksOn = !!(talkThanks && talkThanks.checked && !talkThanks.disabled);
     const profiles = releaseOn && thanksOn ? thanksProfiles() : [];
     paintThanksIcon();
@@ -1849,7 +1859,8 @@
     if (!talkSend || !talkInput) {
       return;
     }
-    talkSend.disabled = talkBusy || !talkInput.value.trim();
+    const releaseOn = canWriteFix && !!(talkFix && talkFix.checked);
+    talkSend.disabled = talkBusy || !talkInput.value.trim() || !(releaseOn || canWriteMessage);
     resizeTalk();
   }
 
@@ -1931,21 +1942,41 @@
 
   function applyReleaseSwitches() {
     if (talkSwitches) {
-      talkSwitches.hidden = !canWriteRelease;
+      talkSwitches.hidden = !canWriteFix;
     }
-    if (!canWriteRelease && talkFix) {
+    if (!canWriteFix && talkFix) {
       talkFix.checked = false;
     }
+    if (canWriteFix && !canWriteMessage && talkFix) {
+      talkFix.checked = true;
+    }
+    if (!canWriteFix) {
+      closeFixMenu();
+      closeFixEdit();
+    }
+    document.querySelectorAll('.release-flag, .release-publish').forEach((node) => {
+      node.hidden = !canWriteFix;
+    });
     syncDialogAvailability();
+    syncTalk();
   }
 
   function syncFixAvailability() {
     if (!talkFix) {
       return;
     }
-    if (!canWriteRelease) {
+    if (!canWriteFix) {
       talkFix.disabled = true;
       talkFix.checked = false;
+      const label = talkFix.closest('label');
+      if (label) {
+        label.title = '';
+      }
+      return;
+    }
+    if (!canWriteMessage) {
+      talkFix.disabled = true;
+      talkFix.checked = true;
       const label = talkFix.closest('label');
       if (label) {
         label.title = '';
@@ -2061,7 +2092,10 @@
       return;
     }
     const dialogOn = !!(talkDialog && talkDialog.checked && !talkDialog.disabled);
-    const releaseOn = canWriteRelease && !!(talkFix && talkFix.checked && !talkFix.disabled);
+    const releaseOn = canWriteFix && !!(talkFix && talkFix.checked);
+    if (!releaseOn && !canWriteMessage) {
+      return;
+    }
     if (releaseOn && replyTargets.some((item) => parentShowsReleaseFix(item.id))) {
       showNotice('Одному из сообщений в ответах уже сообщен релизный фикс', 'error');
       return;
@@ -2085,7 +2119,7 @@
       type: 'send',
       text: talkInput.value,
       targetIds: replyTargets.map((item) => item.id),
-      betaFix: canWriteRelease && !!(talkFix && talkFix.checked && !talkFix.disabled),
+      betaFix: releaseOn,
       publish: !!(talkPublish && talkPublish.checked && !talkPublish.disabled),
       release: !!(talkRelease && talkRelease.checked && !talkRelease.disabled),
       thanks: !!(talkThanks && talkThanks.checked && !talkThanks.disabled),
@@ -2731,11 +2765,21 @@
   function renderProfiles() {
     profileList.replaceChildren();
     admins.forEach((admin) => {
-      const row = document.createElement('button');
-      row.type = 'button';
-      row.className = 'bf-row' + (admin.idProfile === activeProfileId ? ' is-active' : '');
-      row.textContent = admin.nickname || 'Профиль ' + admin.idProfile;
-      row.addEventListener('click', (event) => {
+      const active = admin.idProfile === activeProfileId;
+      const row = document.createElement(active ? 'div' : 'button');
+      row.className = active ? 'bf-profile-row is-active' : 'bf-row';
+      if (!active) {
+        row.type = 'button';
+        row.textContent = admin.nickname || 'Профиль ' + admin.idProfile;
+      }
+      const name = active ? document.createElement('button') : row;
+      if (active) {
+        name.type = 'button';
+        name.className = 'bf-profile-name';
+        name.textContent = admin.nickname || 'Профиль ' + admin.idProfile;
+        row.append(name);
+      }
+      name.addEventListener('click', (event) => {
         event.stopPropagation();
         if (admin.idProfile === activeProfileId) {
           closeMenus();
@@ -2748,12 +2792,38 @@
           input.focus();
         }
       });
+      if (active) {
+        const logout = document.createElement('button');
+        logout.type = 'button';
+        logout.className = 'bf-profile-logout';
+        logout.title = 'Выйти';
+        logout.setAttribute('aria-label', 'Выйти');
+        logout.append(logoutIcon());
+        logout.addEventListener('click', (event) => {
+          event.stopPropagation();
+          closeMenus();
+          vscode.postMessage({ type: 'logout' });
+        });
+        row.append(logout);
+      }
       profileList.append(row);
       if (pendingProfile === admin.idProfile) {
         profileList.append(keyBox(admin));
       }
     });
     updateOverlay(profileList, profileBar, profileThumb);
+  }
+
+  function logoutIcon() {
+    const icon = svg('0 0 24 24', '16', '16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute(
+      'd',
+      'M4 15H6V20H18V4H6V9H4V3C4 2.44772 4.44772 2 5 2H19C19.5523 2 20 2.44772 20 3V21C20 21.5523 19.5523 22 19 22H5C4.44772 22 4 21.5523 4 21V15ZM10 11V8L15 12L10 16V13H2V11H10Z',
+    );
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    return icon;
   }
 
   function keyBox(admin) {
@@ -2823,7 +2893,7 @@
         }
       });
       row.append(name);
-      if (canEditProjects) {
+      if (canManageProjectIds.has(project.id)) {
         const edit = document.createElement('button');
         edit.type = 'button';
         edit.className = 'bf-project-edit';
@@ -3000,8 +3070,13 @@
     sessionOn = true;
     admins = Array.isArray(message.admins) ? message.admins : [];
     projects = Array.isArray(message.projects) ? message.projects : [];
-    canEditProjects = message.canEditProjects === true;
-    canWriteRelease = message.canWriteRelease === true;
+    canManageProjectIds = new Set(
+      (Array.isArray(message.canManageProjectIds) ? message.canManageProjectIds : []).filter(
+        (id) => typeof id === 'number',
+      ),
+    );
+    canWriteMessage = message.canWriteMessage === true;
+    canWriteFix = message.canWriteFix === true;
     activeProfileId = typeof message.activeProfileId === 'number' ? message.activeProfileId : null;
     activeProjectId = typeof message.activeProjectId === 'number' ? message.activeProjectId : null;
     pendingProfile = null;
@@ -3477,7 +3552,7 @@
   }
 
   function openFixMenu(x, y, id) {
-    if (fixEditBusy || !fixMenu) {
+    if (!canWriteFix || fixEditBusy || !fixMenu) {
       return;
     }
     fixMenu.dataset.id = id;
@@ -3500,7 +3575,7 @@
   }
 
   function openFixEdit(id) {
-    if (fixEditBusy || !fixEditForm || !fixInput) {
+    if (!canWriteFix || fixEditBusy || !fixEditForm || !fixInput) {
       return;
     }
     const chip = releaseById.get(id);
@@ -3591,7 +3666,7 @@
   }
 
   function sendFixEdit() {
-    if (fixEditBusy || !fixInput || !fixInput.value.trim() || !fixEditId) {
+    if (!canWriteFix || fixEditBusy || !fixInput || !fixInput.value.trim() || !fixEditId) {
       return;
     }
     const chip = releaseById.get(fixEditId);

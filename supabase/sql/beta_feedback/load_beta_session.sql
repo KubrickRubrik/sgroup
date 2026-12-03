@@ -1,6 +1,6 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
--- Вход: хеш совпал с одной активной строкой — админ, его связи и проекты.
+-- Вход: хеш совпал с одной активной строкой — админ, его роли и проекты с read_project.
 -- Колонка key в ответ не входит. Каналы Discord отдаются текстом.
 create or replace function public.load_beta_session(p_key text)
 returns jsonb
@@ -14,8 +14,6 @@ declare
   v_id_profile bigint;
   v_nickname character varying;
   v_active boolean;
-  v_family text;
-  v_level bigint;
   v_discord text;
 begin
   if p_key is null or p_key !~ '^[a-f0-9]{64}$' then
@@ -34,16 +32,12 @@ begin
     id_profile,
     nickname,
     active,
-    family,
-    level,
     id_discord_profile::text
   into
     v_id,
     v_id_profile,
     v_nickname,
     v_active,
-    v_family,
-    v_level,
     v_discord
   from public.beta_feedback_admin
   where active = true
@@ -53,19 +47,18 @@ begin
       'id', v_id,
       'id_profile', v_id_profile,
       'nickname', v_nickname,
-      'family', coalesce(v_family, ''),
-      'level', v_level,
       'active', v_active,
       'id_discord_profile', coalesce(v_discord, '')
     ),
-    'links', coalesce((
+    'rules', coalesce((
       select jsonb_agg(jsonb_build_object(
-        'id', l.id,
-        'id_project', l.id_project,
-        'id_profile', l.id_profile
+        'id', r.id,
+        'id_project', r.id_project,
+        'id_profile', r.id_profile,
+        'family', r.family
       ))
-      from public.beta_feedback_links l
-      where l.id_profile = v_id_profile
+      from public.beta_feedback_rules r
+      where r.id_profile = v_id_profile
     ), '[]'::jsonb),
     'projects', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -78,9 +71,10 @@ begin
       ))
       from public.beta_feedback_project p
       where p.id_project in (
-        select l.id_project
-        from public.beta_feedback_links l
-        where l.id_profile = v_id_profile
+        select r.id_project
+        from public.beta_feedback_rules r
+        where r.id_profile = v_id_profile
+          and lower(btrim(r.family)) = 'read_project'
       )
     ), '[]'::jsonb)
   );

@@ -1273,18 +1273,22 @@ button.pill {
   background: var(--vscode-list-hoverBackground);
 }
 
-.bf-project-row {
+.bf-project-row,
+.bf-profile-row {
   align-items: center;
   display: flex;
   width: 100%;
 }
 
 .bf-project-row:hover,
-.bf-project-row.is-active {
+.bf-project-row.is-active,
+.bf-profile-row:hover,
+.bf-profile-row.is-active {
   background: var(--vscode-list-hoverBackground);
 }
 
-.bf-project-name {
+.bf-project-name,
+.bf-profile-name {
   background: transparent;
   border: none;
   color: var(--vscode-menu-foreground, var(--vscode-foreground));
@@ -1299,7 +1303,8 @@ button.pill {
   white-space: nowrap;
 }
 
-.bf-project-edit {
+.bf-project-edit,
+.bf-profile-logout {
   background: transparent;
   border: none;
   border-radius: 4px;
@@ -1313,7 +1318,14 @@ button.pill {
   width: 22px;
 }
 
-.bf-project-edit:hover {
+.bf-profile-logout {
+  align-items: center;
+  display: inline-flex;
+  justify-content: center;
+}
+
+.bf-project-edit:hover,
+.bf-profile-logout:hover {
   background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
 }
 

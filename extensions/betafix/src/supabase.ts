@@ -4,30 +4,24 @@ export interface AdminProfile {
   id: number;
   id_profile: number;
   nickname: string;
-  /** beta_feedback_admin.family. Project edit needs owner. */
-  family: string;
-  /** beta_feedback_admin.level. Project edit needs 1. */
-  level: number;
   active: boolean;
   /** Discord user id. Empty when the profile has no linked account. */
   id_discord_profile: string;
 }
 
-/** Pencil and update_beta_project: owner with level 1, linked to the project on the server. */
-export function isProjectOwner(admin: Pick<AdminProfile, 'family' | 'level'>): boolean {
-  return admin.family.trim().toLowerCase() === 'owner' && admin.level === 1;
-}
-
-/** Composer switches and insert_beta_fix: owner-1 or admin-1. */
-export function isReleaseWriter(admin: Pick<AdminProfile, 'family' | 'level'>): boolean {
-  const family = admin.family.trim().toLowerCase();
-  return admin.level === 1 && (family === 'owner' || family === 'admin');
-}
-
-export interface LinkRow {
+/** One family of a profile on one project. Several rows are several roles. */
+export interface RuleRow {
   id: number;
   id_project: number;
   id_profile: number;
+  family: string;
+}
+
+export function hasFamily(rules: RuleRow[], idProject: number, family: string): boolean {
+  const name = family.trim().toLowerCase();
+  return rules.some(
+    (rule) => rule.id_project === idProject && rule.family.trim().toLowerCase() === name,
+  );
 }
 
 export interface ProjectRow {
@@ -58,7 +52,7 @@ export interface AdminListItem {
 }
 
 export type SessionResult =
-  | { ok: true; admin: AdminProfile; links: LinkRow[]; projects: ProjectRow[] }
+  | { ok: true; admin: AdminProfile; rules: RuleRow[]; projects: ProjectRow[] }
   | { ok: false; reason: 'rejected' | 'unavailable' };
 
 export type AdminListResult =
@@ -82,13 +76,13 @@ export async function loadSession(apiKey: string, adminHash: string): Promise<Se
   if (!body || !admin) {
     return { ok: false, reason: 'rejected' };
   }
-  const links = asArray(body.links)
-    .map(asLink)
-    .filter((row): row is LinkRow => row !== undefined);
+  const rules = asArray(body.rules)
+    .map(asRule)
+    .filter((row): row is RuleRow => row !== undefined);
   const projects = asArray(body.projects)
     .map(asProject)
     .filter((row): row is ProjectRow => row !== undefined);
-  return { ok: true, admin, links, projects };
+  return { ok: true, admin, rules, projects };
 }
 
 export async function listActiveAdmins(key: string, adminHash: string): Promise<AdminListResult> {
@@ -126,57 +120,15 @@ export async function createAdminProfile(
     return { ok: false, reason: 'failed' };
   }
 
-  const existing = await request(
-    apiKey,
-    `/beta_feedback_admin?select=id,id_profile&key=eq.${encodeURIComponent(profile.adminHash)}`,
-  );
-  if (!existing.ok) {
-    return { ok: false, reason: 'failed' };
-  }
-  const taken = asArray(existing.body).some((row) => {
-    const record = asRecord(row);
-    return record !== undefined && asInt(record.id) !== undefined;
+  const created = await write(apiKey, '/rpc/create_beta_profile', {
+    p_nickname: nickname,
+    p_key: profile.adminHash,
+    p_discord: discordId || null,
   });
-  if (taken) {
-    return { ok: false, reason: 'exists' };
-  }
-
-  const payload: { nickname: string; key: string; id_discord_profile?: string } = {
-    nickname,
-    key: profile.adminHash,
-  };
-  if (discordId) {
-    payload.id_discord_profile = discordId;
-  }
-  const inserted = await write(apiKey, '/beta_feedback_admin', payload);
-  if (!inserted.ok) {
-    return { ok: false, reason: inserted.status === 409 ? 'exists' : 'failed' };
-  }
-  const created = asArray(inserted.body)
-    .map(asRecord)
-    .find((row): row is Record<string, unknown> => row !== undefined);
-  const id = created ? asInt(created.id) : undefined;
-  const idProfile = created ? asInt(created.id_profile) : undefined;
-  if (idProfile === undefined) {
-    if (id === undefined) {
-      return { ok: false, reason: 'failed' };
-    }
-    const removed = await removeAdmin(apiKey, id);
-    return { ok: false, reason: removed ? 'failed' : 'orphan' };
-  }
-
-  const link = await write(apiKey, '/beta_feedback_links', {
-    id_profile: idProfile,
-    id_project: 1,
-  });
-  if (link.ok) {
+  if (created.ok) {
     return { ok: true };
   }
-  if (id === undefined) {
-    return { ok: false, reason: 'orphan' };
-  }
-  const removed = await removeAdmin(apiKey, id);
-  return { ok: false, reason: removed ? 'failed' : 'orphan' };
+  return { ok: false, reason: created.status === 409 ? 'exists' : 'failed' };
 }
 
 export async function insertBetaFix(
@@ -350,11 +302,15 @@ export type ClearBetaResult =
   | { ok: true }
   | { ok: false; reason: 'rejected' | 'unavailable' };
 
-export async function clearBetaFeedback(apiKey: string, adminHash: string): Promise<ClearBetaResult> {
+export async function clearBetaFeedback(
+  apiKey: string,
+  adminHash: string,
+  scope: 'users' | 'fixes',
+): Promise<ClearBetaResult> {
   if (!apiKey || /[\r\n]/.test(apiKey) || !/^[a-f0-9]{64}$/.test(adminHash)) {
     return { ok: false, reason: 'rejected' };
   }
-  const result = await write(apiKey, '/rpc/clear_beta_feedback', { p_key: adminHash });
+  const result = await write(apiKey, '/rpc/clear_beta_feedback', { p_key: adminHash, p_scope: scope });
   if (!result.ok) {
     return { ok: false, reason: failureReason(result.status) };
   }
@@ -404,25 +360,6 @@ async function write(key: string, path: string, payload: unknown): Promise<Reque
     return await readBody(response);
   } catch (error) {
     return { ok: false, status: 0, detail: errorText(error) };
-  }
-}
-
-async function removeAdmin(key: string, id: number): Promise<boolean> {
-  try {
-    const response = await fetch(`${BASE}/beta_feedback_admin?id=eq.${id}`, {
-      method: 'DELETE',
-      headers: {
-        apikey: key,
-        Authorization: `Bearer ${key}`,
-        Accept: 'application/json',
-        Prefer: 'return=representation',
-      },
-      signal: AbortSignal.timeout(20_000),
-    });
-    const result = await readBody(response);
-    return result.ok && asArray(result.body).length > 0;
-  } catch {
-    return false;
   }
 }
 
@@ -528,8 +465,6 @@ function asAdmin(value: unknown): AdminProfile | undefined {
     id,
     id_profile: idProfile,
     nickname: typeof row.nickname === 'string' ? row.nickname : '',
-    family: typeof row.family === 'string' ? row.family : '',
-    level: asInt(row.level) ?? 0,
     active: row.active === true,
     id_discord_profile: asSnowflake(row.id_discord_profile),
   };
@@ -542,7 +477,7 @@ function asSnowflake(value: unknown): string {
   return '';
 }
 
-function asLink(value: unknown): LinkRow | undefined {
+function asRule(value: unknown): RuleRow | undefined {
   const row = asRecord(value);
   if (!row) {
     return undefined;
@@ -550,10 +485,11 @@ function asLink(value: unknown): LinkRow | undefined {
   const id = asInt(row.id);
   const idProject = asInt(row.id_project);
   const idProfile = asInt(row.id_profile);
-  if (id === undefined || idProject === undefined || idProfile === undefined) {
+  const family = typeof row.family === 'string' ? row.family.trim() : '';
+  if (id === undefined || idProject === undefined || idProfile === undefined || !family) {
     return undefined;
   }
-  return { id, id_project: idProject, id_profile: idProfile };
+  return { id, id_project: idProject, id_profile: idProfile, family };
 }
 
 function asProject(value: unknown): ProjectRow | undefined {

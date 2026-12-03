@@ -1,8 +1,10 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
--- Все строки четырёх таблиц. Право даёт хеш одной активной строки со связью.
+-- p_scope = users: четыре таблицы. p_scope = fixes: только фиксы и их связи.
+-- Право даёт хеш с family manage_project хотя бы на одном проекте.
 -- Политики, гранты и триггеры таблиц не меняются.
-create or replace function public.clear_beta_feedback(p_key text)
+drop function if exists public.clear_beta_feedback(text);
+create or replace function public.clear_beta_feedback(p_key text, p_scope text)
 returns boolean
 language plpgsql
 security definer
@@ -12,11 +14,12 @@ declare
   v_count integer;
   v_profile bigint;
   v_project bigint;
+  v_scope text := lower(btrim(coalesce(p_scope, '')));
   v_seq regclass;
   v_name text;
   r record;
 begin
-  if p_key is null or p_key !~ '^[a-f0-9]{64}$' then
+  if p_key is null or p_key !~ '^[a-f0-9]{64}$' or (v_scope <> 'users' and v_scope <> 'fixes') then
     return false;
   end if;
   select count(*) into v_count
@@ -30,20 +33,28 @@ begin
   from public.beta_feedback_admin
   where active = true
     and "key" = p_key;
-  select l.id_project into v_project
-  from public.beta_feedback_links l
-  where l.id_profile = v_profile
+  select r.id_project into v_project
+  from public.beta_feedback_rules r
+  where r.id_profile = v_profile
+    and lower(btrim(r.family)) = 'manage_project'
   limit 1;
   if v_project is null then
     return false;
   end if;
   perform private.beta_begin_write(p_key, v_project);
-  truncate table
-    public.beta_feedback_fixes_links,
-    public.beta_feedback_fixes,
-    public.beta_feedback_links,
-    public.beta_feedback_admin
-  restart identity;
+  if v_scope = 'users' then
+    truncate table
+      public.beta_feedback_fixes_links,
+      public.beta_feedback_fixes,
+      public.beta_feedback_rules,
+      public.beta_feedback_admin
+    restart identity;
+  else
+    truncate table
+      public.beta_feedback_fixes_links,
+      public.beta_feedback_fixes
+    restart identity;
+  end if;
   for r in
     select
       format('%s.%s', n.nspname, c.relname) as tbl,
@@ -57,11 +68,12 @@ begin
     join pg_catalog.pg_namespace n on n.oid = c.relnamespace
     left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
     where n.nspname = 'public'
-      and c.relname in (
-        'beta_feedback_admin',
-        'beta_feedback_links',
-        'beta_feedback_fixes',
-        'beta_feedback_fixes_links'
+      and (
+        c.relname in ('beta_feedback_fixes', 'beta_feedback_fixes_links')
+        or (
+          v_scope = 'users'
+          and c.relname in ('beta_feedback_admin', 'beta_feedback_rules')
+        )
       )
       and a.attnum > 0
       and not a.attisdropped
@@ -82,6 +94,6 @@ begin
   return true;
 end;
 $$;
-revoke all on function public.clear_beta_feedback(text) from public;
-grant execute on function public.clear_beta_feedback(text) to anon, authenticated, service_role;
+revoke all on function public.clear_beta_feedback(text, text) from public;
+grant execute on function public.clear_beta_feedback(text, text) to anon, authenticated, service_role;
 notify pgrst, 'reload schema';

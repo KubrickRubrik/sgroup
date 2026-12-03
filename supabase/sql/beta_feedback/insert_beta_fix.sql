@@ -1,5 +1,5 @@
 -- Запускать этот файл целиком в SQL Editor.
--- Вызов с publishable-ключом (роль anon). Запись пускает хеш админа owner-1 или admin-1, связанного с проектом.
+-- Вызов с publishable-ключом (роль anon). Запись пускает хеш админа с family write_fix на проекте.
 drop function if exists public.insert_beta_fix(text, bigint, bigint, jsonb, uuid[]);
 drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[]);
 drop function if exists public.insert_beta_fix(text, text, bigint, jsonb, uuid[], text);
@@ -22,8 +22,6 @@ set search_path = public
 as $$
 declare
   v_profile bigint;
-  v_family text;
-  v_level bigint;
   v_fix_id bigint;
   v_text text := btrim(coalesce(p_text, ''));
   v_dialog text := nullif(btrim(coalesce(p_dialog, '')), '');
@@ -51,17 +49,10 @@ begin
   ) then
     raise exception 'bad payload' using errcode = '22023';
   end if;
-  v_profile := private.beta_begin_write(p_key, p_id_project);
-  select family, level into v_family, v_level
-  from public.beta_feedback_admin
-  where active = true
-    and "key" = p_key
-    and id_profile = v_profile;
-  if v_level is distinct from 1
-    or lower(btrim(coalesce(v_family, ''))) not in ('owner', 'admin')
-  then
+  if not private.beta_has_family(p_key, p_id_project, 'write_fix') then
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
+  v_profile := private.beta_begin_write(p_key, p_id_project);
   insert into public.beta_feedback_fixes (text, id_profile, id_project, reply_to_id_message, dialog, enabled, release, thanks)
   values (v_text, v_profile, p_id_project, p_reply_to_id_message, v_dialog, p_enabled, p_release, p_thanks)
   returning fix_id into v_fix_id;

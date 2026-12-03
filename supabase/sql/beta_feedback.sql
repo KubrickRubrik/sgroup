@@ -1,12 +1,18 @@
 -- BetaFix: один файл — одна функция. В SQL Editor выполнять файл из папки beta_feedback, не этот список.
--- Права таблиц скрипты не меняют. У public-функции внизу файла свой revoke и grant для anon.
+-- У public-функции внизу файла свой revoke и grant для anon.
+-- Прямую запись в beta_feedback_rules снимает create_beta_profile.sql.
 -- Секретного ключа в функции нет: право даёт хеш из beta_feedback_admin.key.
 
 -- Вход. Сейчас выполнять этот, пока авторизация не заработает:
 --   beta_feedback/load_beta_session.sql
 -- Список профилей:
 --   beta_feedback/list_beta_admins.sql
--- Правка проекта (owner, level 1):
+-- Роли family в beta_feedback_rules:
+--   beta_feedback/beta_has_family.sql
+--   beta_feedback/beta_rules_families.sql
+-- Регистрация профиля (read_project и write_message на проект 1):
+--   beta_feedback/create_beta_profile.sql
+-- Правка проекта (manage_project):
 --   beta_feedback/update_beta_project.sql
 
 -- Запись фикса:

@@ -5,7 +5,7 @@ import { adminSeal } from './seal';
 export interface SealActions {
   copyMessages(from: string, to: string, limit: number): Promise<string>;
   clearMessages(channel: string, limit: number): Promise<string>;
-  clearTables(key: string, password: string): Promise<{ text: string; ok: boolean }>;
+  clearTables(key: string, password: string, scope: 'users' | 'fixes'): Promise<{ text: string; ok: boolean }>;
 }
 
 /** Calculator for the beta_feedback_admin.key cell. Nothing typed here is stored. */
@@ -97,7 +97,16 @@ export class BetaSeal implements vscode.Disposable {
     if (row.type === 'clearTables') {
       const key = typeof row.key === 'string' ? row.key : '';
       const password = typeof row.password === 'string' ? row.password : '';
-      const result = await this.actions.clearTables(key, password).catch(() => ({
+      const scope = row.scope === 'users' || row.scope === 'fixes' ? row.scope : undefined;
+      if (!scope) {
+        void this.panel.webview.postMessage({
+          type: 'clearTablesResult',
+          text: 'Выберите, что очистить.',
+          ok: false,
+        });
+        return;
+      }
+      const result = await this.actions.clearTables(key, password, scope).catch(() => ({
         text: 'Не удалось очистить.',
         ok: false,
       }));
@@ -177,6 +186,33 @@ function html(): string {
     #discord h2:first-child { margin-top: 0; }
     #wipe { margin-top: 28px; }
     #wipe h2 { margin-top: 0; }
+    .wipe-scope {
+      display: flex;
+      gap: 8px;
+    }
+    .wipe-scope button {
+      flex: 1 1 0;
+      margin: 0;
+      padding: 6px 12px;
+      border: none;
+      border-radius: 2px;
+      background: var(--vscode-button-secondaryBackground);
+      color: var(--vscode-button-secondaryForeground);
+      font: inherit;
+      cursor: pointer;
+    }
+    .wipe-scope button:hover:not(:disabled):not([aria-pressed='true']) {
+      background: var(--vscode-button-secondaryHoverBackground);
+    }
+    .wipe-scope button[aria-pressed='true'] {
+      border-color: transparent;
+      background: var(--vscode-button-background);
+      color: var(--vscode-button-foreground);
+    }
+    .wipe-scope button[aria-pressed='true']:hover:not(:disabled) {
+      background: var(--vscode-button-hoverBackground);
+    }
+    .wipe-scope button:disabled { opacity: 0.6; cursor: default; }
     .discord-run {
       margin-top: 14px;
       padding: 6px 12px;
@@ -327,6 +363,10 @@ function html(): string {
     </div>
     <div id="wipe">
       <h2>Очистка таблиц</h2>
+      <div class="wipe-scope" role="group" aria-label="Что очистить">
+        <button id="wipe-users" type="button" aria-pressed="false">Пользователи</button>
+        <button id="wipe-fixes" type="button" aria-pressed="false">Релизные фиксы</button>
+      </div>
       <label for="wipe-key">Публичный ключ</label>
       <input id="wipe-key" type="text" spellcheck="false" autocomplete="off" />
       <label for="wipe-password">Пароль</label>
@@ -334,7 +374,7 @@ function html(): string {
         <input id="wipe-password" type="password" spellcheck="false" autocomplete="off" />
         <button id="wipe-password-toggle" class="password-toggle" type="button" title="Показать пароль" aria-label="Показать пароль" aria-pressed="false">${sealIcon(EYE, 'show')}${sealIcon(EYE_OFF, 'hide')}</button>
       </div>
-      <button id="wipe-run" class="discord-run" type="button">Очистить</button>
+      <button id="wipe-run" class="discord-run" type="button" disabled>Очистить</button>
       <p id="wipe-result" class="discord-result"></p>
     </div>
   </main>
@@ -358,8 +398,11 @@ function html(): string {
     const wipeKey = document.getElementById('wipe-key');
     const wipePassword = document.getElementById('wipe-password');
     const wipePasswordToggle = document.getElementById('wipe-password-toggle');
+    const wipeUsers = document.getElementById('wipe-users');
+    const wipeFixes = document.getElementById('wipe-fixes');
     const wipeRun = document.getElementById('wipe-run');
     const wipeResult = document.getElementById('wipe-result');
+    let wipeBusy = false;
     const scroll = document.scrollingElement || document.documentElement;
     const bar = document.getElementById('bar');
     const thumb = document.getElementById('thumb');
@@ -441,7 +484,19 @@ function html(): string {
     }
     keepCount(copyCount);
     keepCount(clearCount);
+    function paintWipeScope() {
+      const usersOn = wipeUsers.getAttribute('aria-pressed') === 'true';
+      const fixesOn = wipeFixes.getAttribute('aria-pressed') === 'true';
+      wipeUsers.disabled = wipeBusy;
+      wipeFixes.disabled = wipeBusy;
+      wipeRun.disabled = wipeBusy || !fixesOn;
+      wipeFixes.title = usersOn ? 'Включено вместе с пользователями' : '';
+    }
+    function setWipePressed(button, on) {
+      button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
     function setBusy(busy) {
+      wipeBusy = busy;
       copyFrom.disabled = busy;
       copyTo.disabled = busy;
       copyCount.disabled = busy;
@@ -452,7 +507,7 @@ function html(): string {
       wipeKey.disabled = busy;
       wipePassword.disabled = busy;
       wipePasswordToggle.disabled = busy;
-      wipeRun.disabled = busy;
+      paintWipeScope();
     }
 
     sealButton.addEventListener('click', () => {
@@ -469,10 +524,32 @@ function html(): string {
       setBusy(true);
       vscode.postMessage({ type: 'clearMessages', channel: clearChannel.value, limit: limit });
     });
-    wipeRun.addEventListener('click', () => {
-      setBusy(true);
-      vscode.postMessage({ type: 'clearTables', key: wipeKey.value, password: wipePassword.value });
+    wipeUsers.addEventListener('click', () => {
+      if (wipeBusy) return;
+      const on = wipeUsers.getAttribute('aria-pressed') !== 'true';
+      setWipePressed(wipeUsers, on);
+      if (on) setWipePressed(wipeFixes, true);
+      paintWipeScope();
     });
+    wipeFixes.addEventListener('click', () => {
+      if (wipeBusy) return;
+      if (wipeUsers.getAttribute('aria-pressed') === 'true') return;
+      setWipePressed(wipeFixes, wipeFixes.getAttribute('aria-pressed') !== 'true');
+      paintWipeScope();
+    });
+    wipeRun.addEventListener('click', () => {
+      const usersOn = wipeUsers.getAttribute('aria-pressed') === 'true';
+      const fixesOn = wipeFixes.getAttribute('aria-pressed') === 'true';
+      if (!fixesOn) return;
+      setBusy(true);
+      vscode.postMessage({
+        type: 'clearTables',
+        key: wipeKey.value,
+        password: wipePassword.value,
+        scope: usersOn ? 'users' : 'fixes',
+      });
+    });
+    paintWipeScope();
     window.addEventListener('message', (event) => {
       const message = event.data;
       if (!message || typeof message.type !== 'string') return;

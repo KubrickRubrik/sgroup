@@ -7,6 +7,7 @@ import {
   isPollField,
   pickProject,
   prefsFor,
+  deleteConfig,
   dropStoredKey,
   readConfig,
   snapPollSec,
@@ -52,9 +53,8 @@ import {
   clearBetaFeedback,
   createAdminProfile,
   insertBetaFix,
+  hasFamily,
   listActiveAdmins,
-  isProjectOwner,
-  isReleaseWriter,
   loadSession,
   setBetaFixEnabled,
   setBetaFixFlag,
@@ -95,6 +95,7 @@ const EDIT_FAILED = 'Не удалось изменить текст';
 const NO_REPORT_ID = 'Нет ID отчёта';
 const PLAIN_MESSAGE = 'Релизный фикс нельзя включить, пока в ответах есть обычное сообщение';
 const RELEASE_DENIED = 'Релизный фикс недоступен.';
+const MESSAGE_DENIED = 'Обычное сообщение недоступно.';
 const ALREADY_FIX = 'Одному из сообщений в ответах уже сообщен релизный фикс';
 const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
 const PUBLISH_FAILED = 'Не удалось изменить публикацию';
@@ -118,8 +119,9 @@ interface ShellMessage {
   activeProfileId: number;
   projects: { id: number; title: string }[];
   activeProjectId: number | null;
-  canEditProjects: boolean;
-  canWriteRelease: boolean;
+  canManageProjectIds: number[];
+  canWriteMessage: boolean;
+  canWriteFix: boolean;
   fonts: FontView;
   locks: string[];
   loadedThreadIds: string[];
@@ -330,6 +332,10 @@ class BetaSession implements vscode.Disposable {
         typeof row.password === 'string' ? row.password : '',
         typeof row.discord === 'string' ? row.discord : '',
       );
+      return;
+    }
+    if (row.type === 'logout') {
+      await this.logout();
       return;
     }
     if (row.type === 'submitProfilePassword') {
@@ -563,6 +569,39 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
+  private async logout(): Promise<void> {
+    this.pollGeneration += 1;
+    this.clearPollTimers();
+    this.session = undefined;
+    this.adminHash = '';
+    this.key = '';
+    this.rememberedKey = '';
+    this.profiles = {};
+    this.hooks = {};
+    this.prefs = defaultPrefs();
+    this.admins = [];
+    this.shell = undefined;
+    this.latest = undefined;
+    this.settings?.dispose();
+    this.settings = undefined;
+    this.clearChannel();
+    this.fixView = undefined;
+    try {
+      await this.secrets.delete(PUBLISHABLE_KEY);
+    } catch {
+      // The next launch finds no key.
+    }
+    try {
+      await this.secrets.delete(ADMIN_SEAL);
+    } catch {
+      // The next launch finds no hash.
+    }
+    await deleteConfig(this.folder);
+    if (!this.disposed) {
+      this.post({ type: 'auth', key: '' });
+    }
+  }
+
   private async forgetSeal(): Promise<void> {
     this.adminHash = '';
     try {
@@ -678,7 +717,7 @@ class BetaSession implements vscode.Disposable {
       this.seal = new BetaSeal(this.extensionUri, {
         copyMessages: (from, to, limit) => this.copyDiscordMessages(from, to, limit),
         clearMessages: (channel, limit) => this.clearDiscordMessages(channel, limit),
-        clearTables: (key, password) => this.clearBetaTables(key, password),
+        clearTables: (key, password, scope) => this.clearBetaTables(key, password, scope),
       });
     }
     this.seal.open(this.key);
@@ -727,7 +766,11 @@ class BetaSession implements vscode.Disposable {
     return this.disposed ? '' : formatClearReport(report);
   }
 
-  private async clearBetaTables(key: string, password: string): Promise<{ text: string; ok: boolean }> {
+  private async clearBetaTables(
+    key: string,
+    password: string,
+    scope: 'users' | 'fixes',
+  ): Promise<{ text: string; ok: boolean }> {
     const hash = adminSeal(key, password);
     const apiKey = key.trim();
     if (!hash) {
@@ -740,23 +783,25 @@ class BetaSession implements vscode.Disposable {
     if (!session.ok) {
       return { text: session.reason === 'rejected' ? 'хеш не подошёл' : 'Не удалось очистить.', ok: false };
     }
-    if (session.links.length === 0) {
+    if (!session.rules.some((rule) => rule.family.trim().toLowerCase() === 'manage_project')) {
       return { text: 'хеш не подошёл', ok: false };
     }
     const answer = await vscode.window.showInformationMessage(
-      'Стереть все строки четырёх таблиц BetaFix? Это нельзя отменить.',
+      scope === 'users'
+        ? 'Стереть пользователей, роли, релизные фиксы и их связи? Это нельзя отменить.'
+        : 'Стереть релизные фиксы и их связи? Это нельзя отменить.',
       { modal: true },
       'Очистить',
     );
     if (answer !== 'Очистить' || this.disposed) {
       return { text: '', ok: false };
     }
-    const result = await clearBetaFeedback(apiKey, hash);
+    const result = await clearBetaFeedback(apiKey, hash, scope);
     if (this.disposed) {
       return { text: '', ok: false };
     }
     if (result.ok) {
-      return { text: 'Таблицы очищены', ok: true };
+      return { text: scope === 'users' ? 'Пользователи очищены' : 'Релизные фиксы очищены', ok: true };
     }
     if (result.reason === 'rejected') {
       return { text: 'хеш не подошёл', ok: false };
@@ -766,7 +811,7 @@ class BetaSession implements vscode.Disposable {
 
   private openProjectEdit(id: number | null): void {
     const session = this.session;
-    if (!session || !isProjectOwner(session.admin) || id === null) {
+    if (!session || id === null || !this.managesProject(id)) {
       return;
     }
     const project = session.projects.find((item) => item.id === id);
@@ -791,7 +836,7 @@ class BetaSession implements vscode.Disposable {
     token: string,
   ): Promise<void> {
     const session = this.session;
-    if (!session || !isProjectOwner(session.admin) || id === null || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+    if (!session || id === null || !this.managesProject(id) || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
       this.post({ type: 'projectEditError', message: HASH_REJECTED });
       return;
     }
@@ -1406,7 +1451,7 @@ class BetaSession implements vscode.Disposable {
     this.profiles[String(session.admin.id_profile)] = clonePrefs(this.prefs);
     const config: BetaConfig = {
       admin: session.admin,
-      links: session.links,
+      rules: session.rules,
       projects: session.projects,
       activeProjectId: this.prefs.activeProjectId,
       profiles: this.profiles,
@@ -1597,7 +1642,7 @@ class BetaSession implements vscode.Disposable {
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
     const discordBody = face ? text : `${nick}\n${text}`;
     if (betaFix) {
-      if (!isReleaseWriter(this.session.admin)) {
+      if (!this.canFamily('write_fix')) {
         this.post({ type: 'sendResult', accepted: false, notice: RELEASE_DENIED });
         return;
       }
@@ -1625,6 +1670,10 @@ class BetaSession implements vscode.Disposable {
         return;
       }
       await this.sendBetaFix(text, ids, nick, dialog.text, publish, release, thanks);
+      return;
+    }
+    if (!this.canFamily('write_message')) {
+      this.post({ type: 'sendResult', accepted: false, notice: MESSAGE_DENIED });
       return;
     }
     let failed = false;
@@ -1866,7 +1915,13 @@ class BetaSession implements vscode.Disposable {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     const channel = project?.id_channel_fix || this.fixChannelId;
-    if (!channel || !/^[a-f0-9]{64}$/.test(this.adminHash) || !Number.isSafeInteger(fixId) || fixId < 1) {
+    if (
+      !this.canFamily('write_fix') ||
+      !channel ||
+      !/^[a-f0-9]{64}$/.test(this.adminHash) ||
+      !Number.isSafeInteger(fixId) ||
+      fixId < 1
+    ) {
       this.post({ type: 'enabledResult', id: messageId, ok: false, notice: PUBLISH_FAILED });
       return;
     }
@@ -1908,7 +1963,13 @@ class BetaSession implements vscode.Disposable {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     const channel = project?.id_channel_fix || this.fixChannelId;
-    if (!channel || !/^[a-f0-9]{64}$/.test(this.adminHash) || !Number.isSafeInteger(fixId) || fixId < 1) {
+    if (
+      !this.canFamily('write_fix') ||
+      !channel ||
+      !/^[a-f0-9]{64}$/.test(this.adminHash) ||
+      !Number.isSafeInteger(fixId) ||
+      fixId < 1
+    ) {
       this.post({ type: 'flagResult', id: messageId, field, ok: false, notice: FLAG_FAILED });
       return;
     }
@@ -1953,6 +2014,10 @@ class BetaSession implements vscode.Disposable {
     const release = chip?.release;
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    if (!session || !project || !hasFamily(session.rules, project.id_project, 'write_fix')) {
+      this.post({ type: 'editResult', id: messageId, ok: false, notice: RELEASE_DENIED });
+      return;
+    }
     const channel = project?.id_channel_fix || this.fixChannelId;
     const previousText = chip?.text.trim() ?? '';
     const previousDialog = release?.dialog.trim() ? release.dialog.trim() : null;
@@ -2266,6 +2331,24 @@ class BetaSession implements vscode.Disposable {
     this.noteShell();
   }
 
+  private canFamily(family: string): boolean {
+    const session = this.session;
+    if (!session) {
+      return false;
+    }
+    const project = pickProject(session.projects, this.prefs.activeProjectId);
+    return project !== undefined && hasFamily(session.rules, project.id_project, family);
+  }
+
+  private managesProject(id: number): boolean {
+    const session = this.session;
+    if (!session) {
+      return false;
+    }
+    const project = session.projects.find((item) => item.id === id);
+    return project !== undefined && hasFamily(session.rules, project.id_project, 'manage_project');
+  }
+
   private postShell(): void {
     this.noteShell();
     if (this.shell) {
@@ -2288,8 +2371,11 @@ class BetaSession implements vscode.Disposable {
       activeProfileId: session.admin.id_profile,
       projects: session.projects.map((project) => ({ id: project.id, title: project.title })),
       activeProjectId: this.prefs.activeProjectId,
-      canEditProjects: isProjectOwner(session.admin),
-      canWriteRelease: isReleaseWriter(session.admin),
+      canManageProjectIds: session.projects
+        .filter((project) => hasFamily(session.rules, project.id_project, 'manage_project'))
+        .map((project) => project.id),
+      canWriteMessage: this.canFamily('write_message'),
+      canWriteFix: this.canFamily('write_fix'),
       fonts: fontsOf(this.prefs),
       locks: [...this.prefs.locks],
       loadedThreadIds: [...this.threads.keys()],

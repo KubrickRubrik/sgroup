@@ -1,6 +1,6 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
--- Правка строки проекта. Хеш, связь с проектом, family = owner и level = 1.
+-- Правка строки проекта. Хеш и family = manage_project на этом проекте.
 -- id и id_project не меняются.
 -- Литерал без типа: колонка канала бывает text или bigint, сессия читает её как text.
 create or replace function public.update_beta_project(
@@ -18,9 +18,6 @@ set search_path = public
 as $$
 declare
   v_project bigint;
-  v_profile bigint;
-  v_family text;
-  v_level bigint;
   v_title text := btrim(coalesce(p_title, ''));
   v_channel text := btrim(coalesce(p_id_channel, ''));
   v_channel_fix text := btrim(coalesce(p_id_channel_fix, ''));
@@ -43,18 +40,7 @@ begin
   if v_project is null then
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
-  v_profile := private.beta_admin_linked(p_key, v_project);
-  if v_profile is null then
-    raise exception 'admin key rejected' using errcode = '42501';
-  end if;
-  select family, level into v_family, v_level
-  from public.beta_feedback_admin
-  where active = true
-    and "key" = p_key
-    and id_profile = v_profile;
-  if lower(btrim(coalesce(v_family, ''))) is distinct from 'owner'
-    or v_level is distinct from 1
-  then
+  if not private.beta_has_family(p_key, v_project, 'manage_project') then
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   perform private.beta_begin_write(p_key, v_project);

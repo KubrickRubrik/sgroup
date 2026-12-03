@@ -27,7 +27,7 @@ begin
     and "key" = p_key;
   if not exists (
     select 1
-    from public.beta_feedback_links
+    from public.beta_feedback_rules
     where id_profile = v_profile
       and id_project = p_id_project
   ) then
