@@ -940,6 +940,7 @@ button.pill {
 @media (prefers-reduced-motion: reduce) {
   .skel-bar,
   #bf-talk-send.is-sending svg,
+  #bf-fix-send.is-sending svg,
   #page-refresh.is-busy .scale-ico-refresh {
     animation: none;
   }
@@ -1325,12 +1326,11 @@ button.pill {
   box-sizing: border-box;
   color: var(--vscode-descriptionForeground);
   flex: 0 0 auto;
-  font-size: calc(13px * var(--bf-page, 1) * var(--bf-scale, 1));
-  font-weight: 500;
+  font-size: calc(11px * var(--bf-page, 1) * var(--bf-scale, 1));
+  font-weight: 400;
   height: auto;
-  letter-spacing: 0.01em;
-  line-height: 1.25;
-  padding: 3px 12px;
+  line-height: 1.2;
+  padding: 1px 8px;
   white-space: nowrap;
   width: auto;
 }
@@ -1341,14 +1341,14 @@ button.pill {
 }
 
 .bf-filters .history-btn.review-filter[aria-pressed='true'] {
-  background: #c9edd8;
-  border-color: #1b7d4a;
-  color: #124e31;
+  background: #d5e0d8;
+  border-color: #6d8f7a;
+  color: #2c4638;
 }
 
 .bf-filters .history-btn.review-filter[aria-pressed='true']:hover:not(:disabled) {
-  background: #b7e6cb;
-  border-color: #166b3f;
+  background: #c9d6cd;
+  border-color: #5f806c;
 }
 
 .bf-filters .history-btn.review-filter.is-off,
@@ -1798,7 +1798,9 @@ button.pill {
 }
 
 #bf-talk-input,
-#bf-talk-dialog-input {
+#bf-talk-dialog-input,
+#bf-fix-input,
+#bf-fix-dialog-input {
   background: var(--vscode-input-background);
   border: none;
   border-radius: 8px;
@@ -1817,23 +1819,66 @@ button.pill {
   width: 100%;
 }
 
-#bf-talk-dialog-input {
+#bf-talk-dialog-input,
+#bf-fix-dialog-input {
   max-height: calc(18px * 8 + 12px);
 }
 
 #bf-talk-input::-webkit-scrollbar,
-#bf-talk-dialog-input::-webkit-scrollbar {
+#bf-talk-dialog-input::-webkit-scrollbar,
+#bf-fix-input::-webkit-scrollbar,
+#bf-fix-dialog-input::-webkit-scrollbar {
   display: none;
 }
 
 #bf-talk-input:focus,
 #bf-talk-input:focus-visible,
 #bf-talk-dialog-input:focus,
-#bf-talk-dialog-input:focus-visible {
+#bf-talk-dialog-input:focus-visible,
+#bf-fix-input:focus,
+#bf-fix-input:focus-visible,
+#bf-fix-dialog-input:focus,
+#bf-fix-dialog-input:focus-visible {
   outline: none;
 }
 
-#bf-talk-send {
+.bf-fix-edit {
+  padding-right: 36px;
+  position: relative;
+}
+
+.bf-fix-close {
+  align-items: center;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  display: inline-flex;
+  height: 24px;
+  justify-content: center;
+  padding: 0;
+  position: absolute;
+  right: 8px;
+  top: 8px;
+  width: 24px;
+}
+
+.bf-fix-close:hover {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.bf-fix-menu {
+  left: 0;
+  min-width: 160px;
+  position: fixed;
+  top: 0;
+  width: auto;
+  z-index: 30;
+}
+
+#bf-talk-send,
+#bf-fix-send {
   align-items: center;
   background: transparent;
   border: none;
@@ -1848,23 +1893,28 @@ button.pill {
   width: 32px;
 }
 
-#bf-talk-send:disabled {
+#bf-talk-send:disabled,
+#bf-fix-send:disabled {
   cursor: default;
   opacity: 0.35;
 }
 
 #bf-talk-send.is-sending,
-#bf-talk-send.is-sending:disabled {
+#bf-talk-send.is-sending:disabled,
+#bf-fix-send.is-sending,
+#bf-fix-send.is-sending:disabled {
   cursor: default;
   opacity: 1;
 }
 
-#bf-talk-send svg {
+#bf-talk-send svg,
+#bf-fix-send svg {
   display: block;
   height: 18px;
   width: 18px;
 }
 
-#bf-talk-send.is-sending svg {
+#bf-talk-send.is-sending svg,
+#bf-fix-send.is-sending svg {
   animation: beta-spin 0.9s linear infinite;
 }

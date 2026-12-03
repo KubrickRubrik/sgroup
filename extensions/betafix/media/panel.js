@@ -76,6 +76,19 @@
   const talkBar = document.getElementById('bf-talk-bar');
   const talkThumb = document.getElementById('bf-talk-thumb');
   const talkSend = document.getElementById('bf-talk-send');
+  const fixEditForm = document.getElementById('bf-fix-edit');
+  const fixClose = document.getElementById('bf-fix-close');
+  const fixDialogToggle = document.getElementById('bf-fix-dialog');
+  const fixDialogField = document.getElementById('bf-fix-dialog-field');
+  const fixDialogInput = document.getElementById('bf-fix-dialog-input');
+  const fixDialogBar = document.getElementById('bf-fix-dialog-bar');
+  const fixDialogThumb = document.getElementById('bf-fix-dialog-thumb');
+  const fixInput = document.getElementById('bf-fix-input');
+  const fixBar = document.getElementById('bf-fix-bar');
+  const fixThumb = document.getElementById('bf-fix-thumb');
+  const fixSend = document.getElementById('bf-fix-send');
+  const fixMenu = document.getElementById('bf-fix-menu');
+  const fixMenuEdit = document.getElementById('bf-fix-menu-edit');
 
   const GLYPH =
     'M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z';
@@ -120,6 +133,10 @@
   const locks = new Set();
   const loadedThreads = new Set();
   let talkBusy = false;
+  let fixEditBusy = false;
+  let fixEditId = '';
+  let fixEditSavedDialog = '';
+  const releaseById = new Map();
   let pendingFlash = '';
   let flashTimer = 0;
   /** @type {{ id: string, tone: 'error' | 'idea' | 'talk' }[]} */
@@ -1000,6 +1017,17 @@
     if (canOpen(chip)) {
       bindTalkThread(row, chip.id);
     }
+    releaseById.set(chip.id, chip);
+    row.addEventListener('contextmenu', (event) => {
+      const current = releaseById.get(chip.id);
+      const fixId = current && current.release ? current.release.fixId : 0;
+      if (!(fixId >= 1)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      openFixMenu(event.clientX, event.clientY, chip.id);
+    });
     return row;
   }
 
@@ -2890,6 +2918,15 @@
       projectMenu.hidden = true;
       projectButton.setAttribute('aria-expanded', 'false');
     }
+    if (fixMenu && !fixMenu.hidden && !fixMenu.contains(target)) {
+      closeFixMenu();
+    }
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && fixMenu && !fixMenu.hidden) {
+      closeFixMenu();
+    }
   });
 
   const PAGES = ['bags', 'fixes'];
@@ -3063,7 +3100,54 @@
       updateOverlay(talkDialogInput, talkDialogBar, talkDialogThumb);
     }
   });
+  fixEditForm?.addEventListener('submit', (event) => event.preventDefault());
+  fixClose?.addEventListener('click', (event) => {
+    event.preventDefault();
+    closeFixEdit();
+  });
+  fixMenuEdit?.addEventListener('click', (event) => {
+    event.preventDefault();
+    const id = fixMenu ? fixMenu.dataset.id || '' : '';
+    closeFixMenu();
+    openFixEdit(id);
+  });
+  fixDialogToggle?.addEventListener('change', () => {
+    const on = fixDialogToggle.checked;
+    if (fixDialogField) {
+      fixDialogField.hidden = !on;
+    }
+    if (on && fixDialogInput) {
+      fixDialogInput.value = fixEditSavedDialog;
+      resizeFixDialog();
+    }
+  });
+  fixInput?.addEventListener('input', () => {
+    resizeFix();
+    syncFixEdit();
+  });
+  fixInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      sendFixEdit();
+    }
+  });
+  fixInput?.addEventListener('scroll', () => {
+    if (fixInput && fixBar && fixThumb) {
+      updateOverlay(fixInput, fixBar, fixThumb);
+    }
+  });
+  fixDialogInput?.addEventListener('input', () => resizeFixDialog());
+  fixDialogInput?.addEventListener('scroll', () => {
+    if (fixDialogInput && fixDialogBar && fixDialogThumb) {
+      updateOverlay(fixDialogInput, fixDialogBar, fixDialogThumb);
+    }
+  });
+  fixSend?.addEventListener('click', (event) => {
+    event.preventDefault();
+    sendFixEdit();
+  });
   syncTalk();
+  syncFixEdit();
   syncDialogAvailability();
 
   profileList.addEventListener('scroll', () => updateOverlay(profileList, profileBar, profileThumb));
@@ -3114,6 +3198,176 @@
     paint();
   }
 
+  function openFixMenu(x, y, id) {
+    if (fixEditBusy || !fixMenu) {
+      return;
+    }
+    fixMenu.dataset.id = id;
+    fixMenu.hidden = false;
+    fixMenu.style.left = '0px';
+    fixMenu.style.top = '0px';
+    const rect = fixMenu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    fixMenu.style.left = left + 'px';
+    fixMenu.style.top = top + 'px';
+  }
+
+  function closeFixMenu() {
+    if (!fixMenu) {
+      return;
+    }
+    fixMenu.hidden = true;
+    fixMenu.dataset.id = '';
+  }
+
+  function openFixEdit(id) {
+    if (fixEditBusy || !fixEditForm || !fixInput) {
+      return;
+    }
+    const chip = releaseById.get(id);
+    const release = chip && chip.release;
+    if (!chip || !release || !(release.fixId >= 1)) {
+      return;
+    }
+    closeFixMenu();
+    fixEditId = id;
+    fixEditSavedDialog = typeof release.dialog === 'string' ? release.dialog.trim() : '';
+    fixInput.value = typeof chip.text === 'string' ? chip.text : '';
+    const on = fixEditSavedDialog.length > 0;
+    if (fixDialogToggle) {
+      fixDialogToggle.checked = on;
+    }
+    if (fixDialogInput) {
+      fixDialogInput.value = on ? fixEditSavedDialog : '';
+    }
+    if (fixDialogField) {
+      fixDialogField.hidden = !on;
+    }
+    fixEditForm.hidden = false;
+    syncFixEdit();
+    resizeFix();
+    if (on) {
+      resizeFixDialog();
+    }
+  }
+
+  function closeFixEdit() {
+    if (fixEditBusy) {
+      return;
+    }
+    fixEditId = '';
+    fixEditSavedDialog = '';
+    if (fixEditForm) {
+      fixEditForm.hidden = true;
+    }
+    if (fixInput) {
+      fixInput.value = '';
+    }
+    if (fixDialogInput) {
+      fixDialogInput.value = '';
+    }
+    if (fixDialogToggle) {
+      fixDialogToggle.checked = false;
+    }
+    if (fixDialogField) {
+      fixDialogField.hidden = true;
+    }
+    syncFixEdit();
+  }
+
+  function syncFixEdit() {
+    paintFixSend();
+    if (!fixSend || !fixInput) {
+      return;
+    }
+    fixSend.disabled = fixEditBusy || !fixInput.value.trim();
+  }
+
+  function paintFixSend() {
+    if (!fixSend) {
+      return;
+    }
+    const mode = fixEditBusy ? 'loader' : 'send';
+    fixSend.classList.toggle('is-sending', fixEditBusy);
+    fixSend.setAttribute('aria-busy', fixEditBusy ? 'true' : 'false');
+    fixSend.setAttribute('aria-label', fixEditBusy ? 'Отправка' : 'Отправить');
+    if (fixSend.dataset.icon === mode && fixSend.firstChild) {
+      return;
+    }
+    const icon = svg('0 0 24 24', '18', '18');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', fixEditBusy ? LOADER_ICON : SEND_ICON);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    fixSend.replaceChildren(icon);
+    fixSend.dataset.icon = mode;
+  }
+
+  function resizeFix() {
+    resizeField(fixInput, fixBar, fixThumb, 6);
+  }
+
+  function resizeFixDialog() {
+    resizeField(fixDialogInput, fixDialogBar, fixDialogThumb, 8);
+  }
+
+  function sendFixEdit() {
+    if (fixEditBusy || !fixInput || !fixInput.value.trim() || !fixEditId) {
+      return;
+    }
+    const chip = releaseById.get(fixEditId);
+    const release = chip && chip.release;
+    if (!chip || !release || !(release.fixId >= 1)) {
+      return;
+    }
+    const text = fixInput.value;
+    if (text.trim().length > 8000) {
+      showNotice('Текст длиннее 8000 символов', 'error');
+      return;
+    }
+    const dialogOn = !!(fixDialogToggle && fixDialogToggle.checked);
+    let dialog = null;
+    if (dialogOn) {
+      const quote = fixDialogInput ? fixDialogInput.value.trim() : '';
+      if (!quote) {
+        showNotice('Для диалога требуется исходный текст', 'error');
+        return;
+      }
+      if (quote.length > 1024) {
+        showNotice('Текст диалога длиннее 1024 символов', 'error');
+        return;
+      }
+      dialog = quote;
+    }
+    fixEditBusy = true;
+    syncFixEdit();
+    vscode.postMessage({
+      type: 'editFix',
+      id: chip.id,
+      fixId: release.fixId,
+      text: text,
+      dialog: dialog,
+      webhook: release.webhook === true,
+    });
+  }
+
+  function replaceFixRow(chip) {
+    if (!fixesChips || !chip || !chip.id) {
+      return;
+    }
+    releaseById.set(chip.id, chip);
+    const current = fixesChips.querySelector(
+      ':scope > .talk.is-release[data-id="' + cssEscape(chip.id) + '"]',
+    );
+    const next = releaseElement(chip);
+    if (current) {
+      current.replaceWith(next);
+    }
+    syncDayMarks(fixesChips);
+    updateFixesBar();
+  }
+
   function showFixNotice(text) {
     if (!fixesStatus || !fixesWrap) {
       return;
@@ -3131,6 +3385,13 @@
     }
     const incoming = takeChips(message.chips);
     const notice = typeof message.notice === 'string' ? message.notice : '';
+    if (message.mode !== 'append') {
+      releaseById.clear();
+      closeFixMenu();
+      if (!fixEditBusy) {
+        closeFixEdit();
+      }
+    }
     if (message.mode !== 'append' && incoming.length === 0 && notice) {
       fixesChips.replaceChildren();
       showFixNotice(notice);
@@ -3271,6 +3532,22 @@
           button.classList.toggle('is-on', message.enabled === true);
         }
         paintPublish(button, false);
+      }
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
+      return;
+    }
+    if (message.type === 'editResult' && typeof message.id === 'string') {
+      fixEditBusy = false;
+      if (message.ok === true) {
+        const edited = takeChips(message.chip ? [message.chip] : []);
+        if (edited[0]) {
+          replaceFixRow(edited[0]);
+        }
+        closeFixEdit();
+      } else {
+        syncFixEdit();
       }
       if (typeof message.notice === 'string' && message.notice) {
         showNotice(message.notice, 'error');

@@ -34,6 +34,7 @@ import {
   releaseEmbed,
   patchReleaseEnabled,
   patchReleaseFlag,
+  patchReleaseText,
   startThread,
   type Chip,
   type ClearReport,
@@ -55,6 +56,7 @@ import {
   loadSession,
   setBetaFixEnabled,
   setBetaFixFlag,
+  setBetaFixText,
   type AdminListItem,
   type SessionResult,
 } from './supabase';
@@ -79,6 +81,8 @@ const SEND_ERROR = 'Не всё записалось';
 const SEND_REFUSED = 'Не удалось отправить';
 const DIALOG_EMPTY = 'Для диалога требуется исходный текст';
 const DIALOG_LONG = 'Текст диалога длиннее 1024 символов';
+const TEXT_LONG = 'Текст длиннее 8000 символов';
+const EDIT_FAILED = 'Не удалось изменить текст';
 const NO_REPORT_ID = 'Нет ID отчёта';
 const PLAIN_MESSAGE = 'Релизный фикс нельзя включить, пока в ответах есть обычное сообщение';
 const ALREADY_FIX = 'Одному из сообщений в ответах уже сообщен релизный фикс';
@@ -125,6 +129,7 @@ type ViewMessage =
   | { type: 'sendResult'; accepted: boolean; notice?: string }
   | { type: 'enabledResult'; id: string; ok: boolean; enabled?: boolean; notice?: string }
   | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
+  | { type: 'editResult'; id: string; ok: boolean; notice?: string; chip?: Chip }
   | { type: 'banner'; text: string }
   | { type: 'idle' }
   | ShellMessage
@@ -417,6 +422,15 @@ class BetaSession implements vscode.Disposable {
       (row.field === 'release' || row.field === 'thanks')
     ) {
       await this.setFlag(row.id, row.fixId, row.field, row.value === true, row.webhook === true);
+    }
+    if (row.type === 'editFix' && typeof row.id === 'string' && typeof row.fixId === 'number') {
+      await this.editFix(
+        row.id,
+        row.fixId,
+        typeof row.text === 'string' ? row.text : '',
+        typeof row.dialog === 'string' ? row.dialog : null,
+        row.webhook === true,
+      );
     }
   }
 
@@ -1810,6 +1824,95 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
+  private async editFix(
+    messageId: string,
+    fixId: number,
+    raw: string,
+    dialogRaw: string | null,
+    webhook: boolean,
+  ): Promise<void> {
+    const text = raw.trim();
+    const chip = this.fixChips.find((item) => item.id === messageId);
+    const release = chip?.release;
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    const channel = project?.id_channel_fix || this.fixChannelId;
+    const previousText = chip?.text.trim() ?? '';
+    const previousDialog = release?.dialog.trim() ? release.dialog.trim() : null;
+    if (
+      !chip ||
+      !release ||
+      release.fixId !== fixId ||
+      !Number.isSafeInteger(fixId) ||
+      fixId < 1 ||
+      !channel ||
+      !this.token ||
+      !/^[a-f0-9]{64}$/.test(this.adminHash) ||
+      !previousText
+    ) {
+      this.post({ type: 'editResult', id: messageId, ok: false, notice: EDIT_FAILED });
+      return;
+    }
+    if (!text || text.length > 8000) {
+      this.post({
+        type: 'editResult',
+        id: messageId,
+        ok: false,
+        notice: text.length > 8000 ? TEXT_LONG : EDIT_FAILED,
+      });
+      return;
+    }
+    const dialog = dialogPayload(dialogRaw);
+    if (!dialog.ok) {
+      this.post({ type: 'editResult', id: messageId, ok: false, notice: dialog.notice });
+      return;
+    }
+    const saved = await setBetaFixText(this.key, this.adminHash, fixId, text, dialog.text);
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      console.error(`BetaFix: ${EDIT_FAILED}. ${saved.detail}`);
+      this.post({ type: 'editResult', id: messageId, ok: false, notice: EDIT_FAILED });
+      return;
+    }
+    const patched = await patchReleaseText(
+      this.token,
+      channel,
+      messageId,
+      text,
+      dialog.text,
+      this.hooks[channel],
+      webhook,
+    );
+    if (this.disposed) {
+      return;
+    }
+    if (!patched) {
+      const reverted = await setBetaFixText(this.key, this.adminHash, fixId, previousText, previousDialog);
+      if (this.disposed) {
+        return;
+      }
+      this.post({
+        type: 'editResult',
+        id: messageId,
+        ok: false,
+        notice: reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT,
+      });
+      return;
+    }
+    const next: Chip = {
+      ...chip,
+      text,
+      release: { ...release, dialog: dialog.text ?? '' },
+    };
+    const index = this.fixChips.findIndex((item) => item.id === messageId);
+    if (index >= 0) {
+      this.fixChips[index] = next;
+    }
+    this.post({ type: 'editResult', id: messageId, ok: true, chip: next });
+  }
+
   private async postToChannel(content: string): Promise<boolean> {
     const posted = await this.deliver(this.channelId, content);
     if (!posted?.chip) {
@@ -2292,7 +2395,33 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
         </div>
         <div id="fixes-bar" hidden><div id="fixes-thumb"></div></div>
       </div>
+      <form id="bf-fix-edit" class="bf-talk bf-fix-edit" hidden>
+        <button id="bf-fix-close" class="bf-fix-close" type="button" aria-label="Закрыть">${icon(CLOSE)}</button>
+        <div class="bf-talk-source">
+          <div class="bf-talk-switches">
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">Диалог</span>
+              <input id="bf-fix-dialog" type="checkbox" />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
+        <div id="bf-fix-dialog-field" class="bf-talk-field" hidden>
+          <textarea id="bf-fix-dialog-input" rows="1"></textarea>
+          <div id="bf-fix-dialog-bar" class="bf-overlay" hidden><div id="bf-fix-dialog-thumb" class="bf-overlay-thumb"></div></div>
+        </div>
+        <div class="bf-talk-row">
+          <div class="bf-talk-field">
+            <textarea id="bf-fix-input" rows="1"></textarea>
+            <div id="bf-fix-bar" class="bf-overlay" hidden><div id="bf-fix-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
+          <button id="bf-fix-send" type="button" disabled aria-label="Отправить"></button>
+        </div>
+      </form>
     </section>
+  </div>
+  <div id="bf-fix-menu" class="bf-menu bf-fix-menu" hidden role="menu">
+    <button id="bf-fix-menu-edit" class="bf-row" type="button" role="menuitem">Редактировать</button>
   </div>
   <script src="${script}"></script>
 </body>
@@ -2314,6 +2443,7 @@ const SETTINGS6 = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="curre
 const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
 const EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m2 2 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 const GEAR = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7.99997 6C6.89497 6 5.99997 6.895 5.99997 8C5.99997 9.105 6.89497 10 7.99997 10C9.10497 10 9.99997 9.105 9.99997 8C9.99997 6.895 9.10497 6 7.99997 6ZM7.99997 9C7.44797 9 6.99997 8.552 6.99997 8C6.99997 7.448 7.44797 7 7.99997 7C8.55197 7 8.99997 7.448 8.99997 8C8.99997 8.552 8.55197 9 7.99997 9ZM14.565 9.715L13.279 8.628C13.245 8.599 13.213 8.567 13.184 8.533C12.888 8.186 12.931 7.667 13.279 7.372L14.565 6.285C14.693 6.177 14.742 6.003 14.691 5.844C14.386 4.903 13.882 4.04 13.219 3.308C13.139 3.22 13.027 3.172 12.912 3.172C12.865 3.172 12.818 3.18 12.773 3.196L11.186 3.761C11.144 3.776 11.1 3.788 11.056 3.796C11.006 3.805 10.956 3.81 10.907 3.81C10.515 3.81 10.167 3.532 10.094 3.134L9.79097 1.482C9.76097 1.318 9.63397 1.188 9.46997 1.153C8.98997 1.051 8.49897 1 8.00097 1C7.50297 1 7.01097 1.052 6.53097 1.153C6.36697 1.188 6.23997 1.318 6.20997 1.482L5.90797 3.134C5.89997 3.178 5.88797 3.221 5.87297 3.263C5.75197 3.6 5.43397 3.81 5.09397 3.81C5.00197 3.81 4.90797 3.794 4.81597 3.762L3.22897 3.197C3.18397 3.181 3.13597 3.173 3.08997 3.173C2.97497 3.173 2.86297 3.221 2.78297 3.309C2.11897 4.041 1.61597 4.904 1.30997 5.845C1.25797 6.004 1.30797 6.178 1.43597 6.286L2.72197 7.373C2.75597 7.402 2.78797 7.434 2.81697 7.468C3.11297 7.815 3.06997 8.334 2.72197 8.629L1.43597 9.716C1.30797 9.824 1.25897 9.998 1.30997 10.157C1.61497 11.098 2.11897 11.961 2.78297 12.693C2.86297 12.781 2.97497 12.829 3.08997 12.829C3.13697 12.829 3.18397 12.821 3.22897 12.805L4.81597 12.24C4.85797 12.225 4.90197 12.213 4.94597 12.205C4.99597 12.196 5.04597 12.192 5.09497 12.192C5.48697 12.192 5.83497 12.47 5.90797 12.868L6.20997 14.52C6.23997 14.684 6.36697 14.814 6.53097 14.849C7.01097 14.951 7.50297 15.002 8.00097 15.002C8.49897 15.002 8.99097 14.95 9.46997 14.849C9.63397 14.814 9.76097 14.684 9.79097 14.52L10.094 12.868C10.102 12.824 10.114 12.781 10.129 12.739C10.25 12.402 10.568 12.192 10.908 12.192C11 12.192 11.094 12.208 11.186 12.24L12.772 12.805C12.818 12.821 12.865 12.829 12.911 12.829C13.026 12.829 13.138 12.781 13.218 12.693C13.882 11.961 14.385 11.098 14.69 10.157C14.742 9.998 14.692 9.824 14.564 9.716L14.565 9.715ZM12.728 11.726L11.521 11.296C11.323 11.226 11.117 11.19 10.908 11.19C10.139 11.19 9.44697 11.676 9.18797 12.399C9.15397 12.492 9.12897 12.588 9.11097 12.686L8.88097 13.937C8.59097 13.979 8.29597 14 8.00097 14C7.70597 14 7.41097 13.979 7.11997 13.936L6.89097 12.685C6.73197 11.818 5.97697 11.189 5.09497 11.189C4.98697 11.189 4.87697 11.199 4.76597 11.219C4.66897 11.237 4.57397 11.262 4.47997 11.295L3.27297 11.725C2.90497 11.264 2.61097 10.759 2.39397 10.214L3.36797 9.391C3.74097 9.076 3.96797 8.634 4.00797 8.148C4.04797 7.662 3.89497 7.19 3.57797 6.818C3.51397 6.743 3.44297 6.672 3.36797 6.608L2.39397 5.785C2.61097 5.24 2.90497 4.734 3.27297 4.274L4.47997 4.704C4.67797 4.774 4.88397 4.81 5.09397 4.81C5.86297 4.81 6.55497 4.324 6.81397 3.601C6.84797 3.507 6.87297 3.411 6.89097 3.314L7.11997 2.063C7.41097 2.021 7.70597 1.999 8.00097 1.999C8.29597 1.999 8.59097 2.02 8.88097 2.062L9.10997 3.313C9.26897 4.18 10.024 4.809 10.906 4.809C11.014 4.809 11.124 4.799 11.234 4.779C11.331 4.761 11.427 4.736 11.521 4.703L12.728 4.273C13.096 4.733 13.39 5.239 13.607 5.784L12.634 6.607C12.261 6.922 12.033 7.364 11.994 7.85C11.954 8.336 12.107 8.809 12.424 9.18C12.489 9.256 12.559 9.326 12.635 9.39L13.609 10.213C13.392 10.758 13.098 11.264 12.73 11.724L12.728 11.726Z"/></svg>`;
+const CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10.5859 12.0001L2.79297 4.20718L4.20718 2.79297L12.0001 10.5858L19.793 2.79297L21.2072 4.20718L13.4143 12.0001L21.2072 19.7929L19.793 21.2072L12.0001 13.4143L4.20718 21.2072L2.79297 19.7929L10.5859 12.0001Z"/></svg>`;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (typeof value === 'object' && value !== null && !Array.isArray(value)) {

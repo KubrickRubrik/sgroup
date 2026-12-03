@@ -218,6 +218,41 @@ export async function setBetaFixEnabled(
   return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
 }
 
+export async function setBetaFixText(
+  key: string,
+  adminHash: string,
+  fixId: number,
+  text: string,
+  dialog: string | null,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  const body = text.trim();
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(fixId) ||
+    fixId < 1 ||
+    !body ||
+    body.length > 8000
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, fix_id или текст' };
+  }
+  const quote = dialog === null ? null : dialog.trim();
+  if (quote !== null && (quote.length === 0 || quote.length > 1024)) {
+    return { ok: false, detail: 'пустой или длинный диалог' };
+  }
+  const result = await write(key, '/rpc/set_beta_fix_text', {
+    p_key: adminHash,
+    p_fix_id: fixId,
+    p_text: body,
+    p_dialog: quote,
+  });
+  if (result.ok) {
+    return { ok: true };
+  }
+  return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
+}
+
 export async function setBetaFixFlag(
   key: string,
   adminHash: string,

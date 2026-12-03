@@ -1346,6 +1346,42 @@ export async function patchReleaseFlag(
   return patchReleaseBool(token, channelId, messageId, field, value, known, webhook, false);
 }
 
+export async function patchReleaseText(
+  token: string,
+  channelId: string,
+  messageId: string,
+  content: string,
+  dialog: string | null,
+  known: DiscordHook | undefined,
+  webhook: boolean,
+): Promise<boolean> {
+  const text = content.replace(/\r\n/g, '\n').trim();
+  if (!snowflake(channelId) || !snowflake(messageId) || !text) {
+    return false;
+  }
+  const body = await discordSend(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  const embeds = body ? embedsWithDialog(body.embeds, dialog) : undefined;
+  if (!embeds) {
+    return false;
+  }
+  const payload = { content: text, embeds };
+  if (webhook) {
+    const resolved = await resolveHook(token, channelId, known);
+    return resolved.hook ? patchWebhookMessage(resolved.hook, messageId, payload) : false;
+  }
+  const patched = await discordSend(
+    token,
+    'PATCH',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+    payload,
+  );
+  return patched !== undefined;
+}
+
 async function patchReleaseBool(
   token: string,
   channelId: string,
@@ -1386,6 +1422,14 @@ async function patchWebhookEmbeds(
   messageId: string,
   embeds: { title?: string; fields: { name: string; value: string }[] }[],
 ): Promise<boolean> {
+  return patchWebhookMessage(hook, messageId, { embeds });
+}
+
+async function patchWebhookMessage(
+  hook: DiscordHook,
+  messageId: string,
+  payload: { content?: string; embeds: { title?: string; fields: { name: string; value: string }[] }[] },
+): Promise<boolean> {
   if (!snowflake(messageId) || !snowflake(hook.id) || !hook.token || /[\r\n\s]/.test(hook.token)) {
     return false;
   }
@@ -1395,7 +1439,7 @@ async function patchWebhookEmbeds(
       {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ embeds }),
+        body: JSON.stringify(payload),
         signal: AbortSignal.timeout(20_000),
       },
     );
@@ -1403,6 +1447,50 @@ async function patchWebhookEmbeds(
   } catch {
     return false;
   }
+}
+
+function embedsWithDialog(
+  value: unknown,
+  dialog: string | null,
+): { title?: string; fields: { name: string; value: string }[] }[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const embeds: { title?: string; fields: { name: string; value: string }[] }[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index];
+    if (typeof item !== 'object' || item === null) {
+      return undefined;
+    }
+    const row = item as { title?: unknown; fields?: unknown };
+    const fields = index === 0 ? fieldsWithDialog(row.fields, dialog) : plainFields(row.fields);
+    if (!fields) {
+      return undefined;
+    }
+    const embed: { title?: string; fields: { name: string; value: string }[] } = { fields };
+    if (typeof row.title === 'string') {
+      embed.title = row.title;
+    }
+    embeds.push(embed);
+  }
+  return embeds;
+}
+
+function fieldsWithDialog(
+  value: unknown,
+  dialog: string | null,
+): { name: string; value: string }[] | undefined {
+  const parsed = plainFields(value);
+  if (!parsed) {
+    return undefined;
+  }
+  const want = normFieldName('dialog');
+  const next = parsed.filter((field) => normFieldName(field.name) !== want);
+  const text = dialog?.trim() ?? '';
+  if (text) {
+    next.push({ name: 'dialog', value: text });
+  }
+  return next;
 }
 
 function embedsWithBool(
