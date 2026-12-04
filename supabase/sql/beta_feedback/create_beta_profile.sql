@@ -1,6 +1,7 @@
 -- Запускать этот файл целиком в SQL Editor.
--- Вызов с publishable-ключом (роль anon). Функция сама создаёт админа и четыре роли
--- на проект 1: manage_project, read_project, write_message, write_fix.
+-- Вызов с publishable-ключом (роль anon). Функция сама создаёт админа.
+-- Если проекта 1 ещё нет и таблица проектов пуста — заглушка и четыре роли на проект 1.
+-- Если проект 1 уже есть — только read_project и write_message. Уровень берётся из колонки, по умолчанию 1.
 -- Произвольную family клиент подставить не может.
 -- Если beta_feedback_project пуста, функция заводит заглушку: название «Проект»,
 -- в оба канала текст «id канала», токен «-». Настоящие канал и токен бота ставятся правкой проекта.
@@ -45,6 +46,7 @@ declare
   v_code text := btrim(coalesce(p_code, ''));
   v_profile bigint;
   v_seq text;
+  v_had_project boolean;
 begin
   if v_nick = '' or p_key is null or p_key !~ '^[a-f0-9]{64}$' then
     raise exception 'code 11' using errcode = '22023';
@@ -77,6 +79,11 @@ begin
   ) then
     raise exception 'duplicate key' using errcode = '23505';
   end if;
+  select exists (
+    select 1
+    from public.beta_feedback_project
+    where id_project = 1
+  ) into v_had_project;
   if not exists (
     select 1
     from public.beta_feedback_project
@@ -127,12 +134,19 @@ begin
       raise;
   end;
   begin
-    insert into public.beta_feedback_rules (id_profile, family, id_project)
-    values
-      (v_profile, 'manage_project', 1),
-      (v_profile, 'read_project', 1),
-      (v_profile, 'write_message', 1),
-      (v_profile, 'write_fix', 1);
+    if v_had_project then
+      insert into public.beta_feedback_rules (id_profile, family, id_project)
+      values
+        (v_profile, 'read_project', 1),
+        (v_profile, 'write_message', 1);
+    else
+      insert into public.beta_feedback_rules (id_profile, family, id_project)
+      values
+        (v_profile, 'manage_project', 1),
+        (v_profile, 'read_project', 1),
+        (v_profile, 'write_message', 1),
+        (v_profile, 'write_fix', 1);
+    end if;
   exception
     when others then
       raise exception 'code 19' using errcode = 'P0001';

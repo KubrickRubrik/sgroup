@@ -133,6 +133,9 @@
   let canWriteMessage = false;
   let canWriteFix = false;
   let projectEditBusy = false;
+  let profileEditBusy = false;
+  let rightsEditBusy = false;
+  let rightsState = null;
   let activeProfileId = null;
   let activeProjectId = null;
   let pendingProfile = null;
@@ -2796,6 +2799,18 @@
         }
       });
       if (active) {
+        const edit = document.createElement('button');
+        edit.type = 'button';
+        edit.className = 'bf-project-edit';
+        edit.title = 'Редактировать профиль';
+        edit.setAttribute('aria-label', 'Редактировать профиль');
+        edit.textContent = '✎';
+        edit.addEventListener('click', (event) => {
+          event.stopPropagation();
+          closeMenus();
+          vscode.postMessage({ type: 'editProfile' });
+        });
+        row.append(edit);
         const logout = document.createElement('button');
         logout.type = 'button';
         logout.className = 'bf-profile-logout';
@@ -2946,10 +2961,12 @@
   }
 
   function openProjectEdit(message) {
-    if (projectEditBusy) {
+    if (projectEditBusy || profileEditBusy || rightsEditBusy) {
       return;
     }
+    closeProfileEdit();
     closeProjectEdit();
+    closeProjectRights();
     const id = typeof message.id === 'number' ? message.id : 0;
     if (!id) {
       return;
@@ -2990,6 +3007,22 @@
     error.className = 'error bf-project-error';
     error.hidden = true;
     panel.append(error);
+
+    if (message.canEditRights === true) {
+      const rights = document.createElement('button');
+      rights.type = 'button';
+      rights.className = 'bf-rights-open';
+      rights.textContent = 'Права пользователей';
+      rights.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (projectEditBusy) {
+          return;
+        }
+        openProjectRights(id);
+      });
+      panel.append(rights);
+    }
 
     const save = document.createElement('button');
     save.type = 'submit';
@@ -3060,6 +3093,409 @@
       }
       if (pressed && event.target === backdrop) {
         closeProjectEdit();
+      }
+      pressed = false;
+    });
+    backdrop.append(panel);
+    document.body.append(backdrop);
+    nameInput.focus();
+    nameInput.select();
+  }
+
+  const RIGHT_FAMILIES = ['manage_project', 'read_project', 'write_message', 'write_fix'];
+
+  function closeProjectRights() {
+    rightsEditBusy = false;
+    rightsState = null;
+    document.getElementById('project-rights-backdrop')?.remove();
+  }
+
+  function emptyRights() {
+    const record = {};
+    RIGHT_FAMILIES.forEach((family) => {
+      record[family] = { on: false, level: 1 };
+    });
+    return record;
+  }
+
+  function rightsRecord(list, selfId, idProfile) {
+    const record = emptyRights();
+    if (Array.isArray(list)) {
+      list.forEach((right) => {
+        if (!right || typeof right.family !== 'string') {
+          return;
+        }
+        const family = right.family.trim().toLowerCase();
+        const level = right.level;
+        if (!RIGHT_FAMILIES.includes(family) || (level !== 1 && level !== 2 && level !== 3)) {
+          return;
+        }
+        record[family] = { on: true, level: level };
+      });
+    }
+    if (idProfile === selfId) {
+      record.manage_project.on = true;
+    }
+    return record;
+  }
+
+  function sortRightsProfiles(profiles) {
+    return profiles.slice().sort((a, b) => {
+      const aOn = a.rights.manage_project.on;
+      const bOn = b.rights.manage_project.on;
+      if (aOn !== bOn) {
+        return aOn ? -1 : 1;
+      }
+      if (aOn && a.rights.manage_project.level !== b.rights.manage_project.level) {
+        return a.rights.manage_project.level - b.rights.manage_project.level;
+      }
+      return a.idProfile - b.idProfile;
+    });
+  }
+
+  function rightsPayload() {
+    if (!rightsState) {
+      return [];
+    }
+    return rightsState.profiles.map((profile) => ({
+      id_profile: profile.idProfile,
+      rights: RIGHT_FAMILIES.filter((family) => profile.rights[family].on).map((family) => ({
+        family: family,
+        level: profile.rights[family].level,
+      })),
+    }));
+  }
+
+  function renderRights() {
+    const panel = document.getElementById('project-rights-panel');
+    const list = panel instanceof HTMLElement ? panel.querySelector('.bf-rights-list') : null;
+    const detail = panel instanceof HTMLElement ? panel.querySelector('.bf-rights-detail') : null;
+    const bar = panel instanceof HTMLElement ? panel.querySelector('.bf-rights-list-wrap .bf-overlay') : null;
+    const thumb = panel instanceof HTMLElement ? panel.querySelector('.bf-rights-list-wrap .bf-overlay-thumb') : null;
+    if (!(list instanceof HTMLElement) || !(detail instanceof HTMLElement) || !rightsState) {
+      return;
+    }
+    list.replaceChildren();
+    rightsState.profiles.forEach((profile) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'bf-rights-row' + (profile.idProfile === rightsState.selected ? ' is-active' : '');
+      button.textContent = profile.nickname || 'Профиль ' + profile.idProfile;
+      button.addEventListener('click', () => {
+        if (!rightsState || rightsEditBusy) {
+          return;
+        }
+        rightsState.selected = profile.idProfile;
+        renderRights();
+      });
+      list.append(button);
+    });
+    detail.replaceChildren();
+    const profile = rightsState.profiles.find((item) => item.idProfile === rightsState.selected);
+    if (profile) {
+      RIGHT_FAMILIES.forEach((family) => {
+        const right = profile.rights[family];
+        const locked = profile.idProfile === rightsState.selfId && family === 'manage_project';
+        const row = document.createElement('div');
+        row.className = 'bf-rights-line';
+        const box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = locked ? true : right.on;
+        box.disabled = locked;
+        const name = document.createElement('span');
+        name.className = 'bf-rights-name';
+        name.textContent = family;
+        const select = document.createElement('select');
+        [1, 2, 3].forEach((level) => {
+          const option = document.createElement('option');
+          option.value = String(level);
+          option.textContent = String(level);
+          select.append(option);
+        });
+        select.value = String(right.level);
+        select.disabled = locked || !box.checked;
+        box.addEventListener('change', () => {
+          if (locked || !rightsState) {
+            box.checked = true;
+            return;
+          }
+          right.on = box.checked;
+          if (right.on) {
+            right.level = 1;
+            select.value = '1';
+          }
+          select.disabled = !right.on;
+        });
+        select.addEventListener('change', () => {
+          const level = Number(select.value);
+          if (level === 1 || level === 2 || level === 3) {
+            right.level = level;
+          }
+        });
+        row.append(box, name, select);
+        detail.append(row);
+      });
+    }
+    if (bar instanceof HTMLElement && thumb instanceof HTMLElement) {
+      updateOverlay(list, bar, thumb);
+      requestAnimationFrame(() => updateOverlay(list, bar, thumb));
+    }
+  }
+
+  function showProjectRightsError(text) {
+    const panel = document.getElementById('project-rights-panel');
+    if (!(panel instanceof HTMLElement)) {
+      return;
+    }
+    rightsEditBusy = false;
+    panel.classList.remove('is-busy');
+    const loading = panel.querySelector('.bf-rights-loading');
+    if (loading instanceof HTMLElement && (!rightsState || !rightsState.ready)) {
+      loading.hidden = true;
+    }
+    const save = panel.querySelector('.bf-project-save');
+    if (save instanceof HTMLButtonElement) {
+      save.disabled = !rightsState || !rightsState.ready;
+    }
+    const error = panel.querySelector('.bf-project-error');
+    if (error instanceof HTMLElement) {
+      error.hidden = !text;
+      error.textContent = text || '';
+    }
+  }
+
+  function showProjectRights(message) {
+    const panel = document.getElementById('project-rights-panel');
+    if (!(panel instanceof HTMLElement) || !rightsState || rightsState.id !== message.id) {
+      return;
+    }
+    const selfId = typeof message.selfId === 'number' ? message.selfId : 0;
+    const profiles = Array.isArray(message.profiles)
+      ? message.profiles
+          .filter((item) => item && typeof item.idProfile === 'number')
+          .map((item) => ({
+            idProfile: item.idProfile,
+            nickname: typeof item.nickname === 'string' ? item.nickname : '',
+            rights: rightsRecord(item.rights, selfId, item.idProfile),
+          }))
+      : [];
+    const sorted = sortRightsProfiles(profiles);
+    rightsState.selfId = selfId;
+    rightsState.profiles = sorted;
+    rightsState.selected = sorted.length ? sorted[0].idProfile : null;
+    rightsState.ready = true;
+    const loading = panel.querySelector('.bf-rights-loading');
+    const body = panel.querySelector('.bf-rights-body');
+    if (loading instanceof HTMLElement) {
+      loading.hidden = true;
+    }
+    if (body instanceof HTMLElement) {
+      body.hidden = false;
+    }
+    const save = panel.querySelector('.bf-project-save');
+    if (save instanceof HTMLButtonElement) {
+      save.disabled = sorted.length === 0;
+    }
+    renderRights();
+  }
+
+  function openProjectRights(id) {
+    if (rightsEditBusy || profileEditBusy || !id) {
+      return;
+    }
+    closeProjectEdit();
+    closeProfileEdit();
+    closeProjectRights();
+    rightsState = { id: id, selfId: null, profiles: [], selected: null, ready: false };
+    const backdrop = document.createElement('div');
+    backdrop.id = 'project-rights-backdrop';
+    backdrop.className = 'bf-project-backdrop';
+    const panel = document.createElement('form');
+    panel.id = 'project-rights-panel';
+    panel.className = 'bf-project-panel bf-rights-panel';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Права пользователей';
+    const loading = document.createElement('div');
+    loading.className = 'bf-rights-loading';
+    const spin = document.createElement('span');
+    spin.className = 'spinner';
+    spin.setAttribute('role', 'status');
+    spin.setAttribute('aria-label', 'Загрузка');
+    loading.append(spin);
+    const body = document.createElement('div');
+    body.className = 'bf-rights-body';
+    body.hidden = true;
+    const wrap = document.createElement('div');
+    wrap.className = 'bf-rights-list-wrap';
+    const list = document.createElement('div');
+    list.className = 'bf-rights-list';
+    const bar = document.createElement('div');
+    bar.className = 'bf-overlay';
+    bar.hidden = true;
+    const thumb = document.createElement('div');
+    thumb.className = 'bf-overlay-thumb';
+    bar.append(thumb);
+    list.addEventListener('scroll', () => updateOverlay(list, bar, thumb));
+    wrap.append(list, bar);
+    const detail = document.createElement('div');
+    detail.className = 'bf-rights-detail';
+    body.append(wrap, detail);
+    const error = document.createElement('p');
+    error.className = 'error bf-project-error';
+    error.hidden = true;
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'bf-project-save';
+    save.textContent = 'Сохранить';
+    save.disabled = true;
+    panel.append(heading, loading, body, error, save);
+    panel.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (rightsEditBusy || !rightsState || !rightsState.ready) {
+        return;
+      }
+      error.hidden = true;
+      error.textContent = '';
+      rightsEditBusy = true;
+      panel.classList.add('is-busy');
+      save.disabled = true;
+      vscode.postMessage({
+        type: 'saveProjectRights',
+        id: rightsState.id,
+        profiles: rightsPayload(),
+      });
+    });
+    let pressed = false;
+    backdrop.addEventListener('mousedown', (event) => {
+      pressed = event.target === backdrop;
+    });
+    backdrop.addEventListener('click', (event) => {
+      if (rightsEditBusy) {
+        pressed = false;
+        return;
+      }
+      if (pressed && event.target === backdrop) {
+        closeProjectRights();
+      }
+      pressed = false;
+    });
+    backdrop.append(panel);
+    document.body.append(backdrop);
+    vscode.postMessage({ type: 'loadProjectRights', id: id });
+  }
+
+  function closeProfileEdit() {
+    profileEditBusy = false;
+    document.getElementById('profile-edit-backdrop')?.remove();
+  }
+
+  function showProfileEditError(text) {
+    const panel = document.getElementById('profile-edit-panel');
+    if (!(panel instanceof HTMLElement)) {
+      return;
+    }
+    profileEditBusy = false;
+    panel.classList.remove('is-busy');
+    const save = panel.querySelector('.bf-project-save');
+    if (save instanceof HTMLButtonElement) {
+      save.disabled = false;
+    }
+    const error = panel.querySelector('.bf-project-error');
+    if (error instanceof HTMLElement) {
+      error.hidden = !text;
+      error.textContent = text || '';
+    }
+  }
+
+  function openProfileEdit(message) {
+    if (profileEditBusy || projectEditBusy || rightsEditBusy) {
+      return;
+    }
+    closeProjectEdit();
+    closeProfileEdit();
+    closeProjectRights();
+    const backdrop = document.createElement('div');
+    backdrop.id = 'profile-edit-backdrop';
+    backdrop.className = 'bf-project-backdrop';
+    const panel = document.createElement('form');
+    panel.id = 'profile-edit-panel';
+    panel.className = 'bf-project-panel';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Профиль';
+    panel.append(heading);
+
+    function field(labelText, value) {
+      const label = document.createElement('label');
+      label.className = 'bf-project-field';
+      label.append(document.createTextNode(labelText));
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.spellcheck = false;
+      input.autocomplete = 'off';
+      input.value = typeof value === 'string' ? value : '';
+      label.append(input);
+      panel.append(label);
+      input.addEventListener('input', () => markProjectField(input, false));
+      return input;
+    }
+
+    const nameInput = field('Имя профиля', message.nickname);
+    const discordInput = field('Discord id', message.discordId);
+    discordInput.inputMode = 'numeric';
+
+    const error = document.createElement('p');
+    error.className = 'error bf-project-error';
+    error.hidden = true;
+    panel.append(error);
+
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.className = 'bf-project-save';
+    save.textContent = 'Сохранить';
+    panel.append(save);
+
+    function fail(input, text) {
+      markProjectField(input, true);
+      error.hidden = false;
+      error.textContent = text;
+      input.focus();
+    }
+
+    panel.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (profileEditBusy) {
+        return;
+      }
+      error.hidden = true;
+      error.textContent = '';
+      [nameInput, discordInput].forEach((input) => markProjectField(input, false));
+      const name = nameInput.value.trim();
+      const discord = discordInput.value.trim();
+      if (!name) {
+        fail(nameInput, 'Введите имя профиля');
+        return;
+      }
+      if (!/^\d{5,}$/.test(discord)) {
+        fail(discordInput, 'Discord id — не короче 5 цифр');
+        return;
+      }
+      profileEditBusy = true;
+      panel.classList.add('is-busy');
+      save.disabled = true;
+      vscode.postMessage({ type: 'saveProfile', nickname: name, discordId: discord });
+    });
+
+    let pressed = false;
+    backdrop.addEventListener('mousedown', (event) => {
+      pressed = event.target === backdrop;
+    });
+    backdrop.addEventListener('click', (event) => {
+      if (profileEditBusy) {
+        pressed = false;
+        return;
+      }
+      if (pressed && event.target === backdrop) {
+        closeProfileEdit();
       }
       pressed = false;
     });
@@ -3825,6 +4261,30 @@
     }
     if (message.type === 'projectEditError') {
       showProjectEditError(typeof message.message === 'string' ? message.message : '');
+      return;
+    }
+    if (message.type === 'projectRights') {
+      showProjectRights(message);
+      return;
+    }
+    if (message.type === 'projectRightsSaved') {
+      closeProjectRights();
+      return;
+    }
+    if (message.type === 'projectRightsError') {
+      showProjectRightsError(typeof message.message === 'string' ? message.message : '');
+      return;
+    }
+    if (message.type === 'profileEdit') {
+      openProfileEdit(message);
+      return;
+    }
+    if (message.type === 'profileEditSaved') {
+      closeProfileEdit();
+      return;
+    }
+    if (message.type === 'profileEditError') {
+      showProfileEditError(typeof message.message === 'string' ? message.message : '');
       return;
     }
     if (message.type === 'fonts') {

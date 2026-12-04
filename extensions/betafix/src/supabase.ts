@@ -15,13 +15,34 @@ export interface RuleRow {
   id_project: number;
   id_profile: number;
   family: string;
+  /** 1, 2 or 3. Null until the session payload includes level. */
+  level: number | null;
 }
+
+const RIGHT_FAMILIES = ['manage_project', 'read_project', 'write_message', 'write_fix'] as const;
 
 export function hasFamily(rules: RuleRow[], idProject: number, family: string): boolean {
   const name = family.trim().toLowerCase();
   return rules.some(
     (rule) => rule.id_project === idProject && rule.family.trim().toLowerCase() === name,
   );
+}
+
+/** Level of manage_project on this project. Null when the family or the level is absent. */
+export function manageLevel(rules: RuleRow[], idProject: number): number | null {
+  const rule = rules.find(
+    (item) => item.id_project === idProject && item.family.trim().toLowerCase() === 'manage_project',
+  );
+  if (!rule || rule.level === null) {
+    return null;
+  }
+  return rule.level;
+}
+
+/** Rights screen and its save. Level 3 keeps the project pencil and does not pass. */
+export function canEditProjectRights(rules: RuleRow[], idProject: number): boolean {
+  const level = manageLevel(rules, idProject);
+  return level === 1 || level === 2;
 }
 
 export interface ProjectRow {
@@ -279,6 +300,86 @@ export type UpdateProjectResult =
   | { ok: true }
   | { ok: false; reason: 'rejected' | 'unavailable' };
 
+export type UpdateProfileResult =
+  | { ok: true }
+  | { ok: false; reason: 'rejected' | 'duplicate' | 'unavailable' };
+
+export async function updateBetaProfile(
+  key: string,
+  adminHash: string,
+  nickname: string,
+  discordId: string,
+): Promise<UpdateProfileResult> {
+  const name = nickname.trim();
+  const discord = discordId.trim();
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !name || !/^\d{5,}$/.test(discord)) {
+    return { ok: false, reason: 'rejected' };
+  }
+  const result = await write(key, '/rpc/update_beta_profile', {
+    p_key: adminHash,
+    p_nickname: name,
+    p_discord: discord,
+  });
+  if (!result.ok) {
+    if (result.status === 409 || /23505|duplicate/i.test(result.detail)) {
+      return { ok: false, reason: 'duplicate' };
+    }
+    return { ok: false, reason: failureReason(result.status) };
+  }
+  return { ok: true };
+}
+
+export interface ProjectRightGrant {
+  family: string;
+  level: number;
+}
+
+export interface ProjectRightsProfile {
+  id_profile: number;
+  nickname: string;
+  rights: ProjectRightGrant[];
+}
+
+export type ProjectRightsResult =
+  | { ok: true; profiles: ProjectRightsProfile[] }
+  | { ok: false; reason: 'rejected' | 'unavailable' };
+
+export async function listBetaProjectRights(
+  key: string,
+  adminHash: string,
+  id: number,
+): Promise<ProjectRightsResult> {
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !Number.isSafeInteger(id) || id < 1) {
+    return { ok: false, reason: 'rejected' };
+  }
+  const result = await write(key, '/rpc/list_beta_project_rights', { p_key: adminHash, p_id: id });
+  if (!result.ok || result.body === null) {
+    return { ok: false, reason: result.ok ? 'rejected' : failureReason(result.status) };
+  }
+  return { ok: true, profiles: asArray(result.body).flatMap(asRightsProfile) };
+}
+
+export async function saveBetaProjectRights(
+  key: string,
+  adminHash: string,
+  id: number,
+  profiles: unknown,
+): Promise<UpdateProjectResult> {
+  const snapshot = rightsSnapshot(profiles);
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !Number.isSafeInteger(id) || id < 1 || !snapshot) {
+    return { ok: false, reason: 'rejected' };
+  }
+  const result = await write(key, '/rpc/save_beta_project_rights', {
+    p_key: adminHash,
+    p_id: id,
+    p_profiles: snapshot,
+  });
+  if (!result.ok) {
+    return { ok: false, reason: failureReason(result.status) };
+  }
+  return { ok: true };
+}
+
 export async function updateBetaProject(
   key: string,
   adminHash: string,
@@ -445,6 +546,83 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return undefined;
 }
 
+function asRightLevel(value: unknown): number | null {
+  const level = asInt(value);
+  if (level === 1 || level === 2 || level === 3) {
+    return level;
+  }
+  return null;
+}
+
+function asRightsProfile(value: unknown): ProjectRightsProfile[] {
+  const row = asRecord(value);
+  if (!row) {
+    return [];
+  }
+  const idProfile = asInt(row.id_profile);
+  if (idProfile === undefined || idProfile < 1) {
+    return [];
+  }
+  const rights: ProjectRightGrant[] = [];
+  const seen = new Set<string>();
+  for (const item of asArray(row.rights)) {
+    const right = asRecord(item);
+    if (!right || typeof right.family !== 'string') {
+      continue;
+    }
+    const family = right.family.trim().toLowerCase();
+    const level = asRightLevel(right.level);
+    if (!RIGHT_FAMILIES.includes(family as (typeof RIGHT_FAMILIES)[number]) || level === null || seen.has(family)) {
+      continue;
+    }
+    seen.add(family);
+    rights.push({ family, level });
+  }
+  return [
+    {
+      id_profile: idProfile,
+      nickname: typeof row.nickname === 'string' ? row.nickname : '',
+      rights,
+    },
+  ];
+}
+
+function rightsSnapshot(value: unknown): { id_profile: number; rights: ProjectRightGrant[] }[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const seen = new Set<number>();
+  const snapshot: { id_profile: number; rights: ProjectRightGrant[] }[] = [];
+  for (const item of value) {
+    const row = asRecord(item);
+    if (!row) {
+      return undefined;
+    }
+    const idProfile = asInt(row.id_profile);
+    if (idProfile === undefined || idProfile < 1 || seen.has(idProfile) || !Array.isArray(row.rights)) {
+      return undefined;
+    }
+    seen.add(idProfile);
+    const families = new Set<string>();
+    const rights: ProjectRightGrant[] = [];
+    for (const grant of row.rights) {
+      const right = asRecord(grant);
+      if (!right || typeof right.family !== 'string') {
+        return undefined;
+      }
+      const family = right.family.trim().toLowerCase();
+      const level = asRightLevel(right.level);
+      if (!RIGHT_FAMILIES.includes(family as (typeof RIGHT_FAMILIES)[number]) || level === null || families.has(family)) {
+        return undefined;
+      }
+      families.add(family);
+      rights.push({ family, level });
+    }
+    snapshot.push({ id_profile: idProfile, rights });
+  }
+  return snapshot;
+}
+
 function asInt(value: unknown): number | undefined {
   if (typeof value === 'number' && Number.isSafeInteger(value)) {
     return value;
@@ -513,7 +691,7 @@ function asRule(value: unknown): RuleRow | undefined {
   if (id === undefined || idProject === undefined || idProfile === undefined || !family) {
     return undefined;
   }
-  return { id, id_project: idProject, id_profile: idProfile, family };
+  return { id, id_project: idProject, id_profile: idProfile, family, level: asRightLevel(row.level) };
 }
 
 function asProject(value: unknown): ProjectRow | undefined {

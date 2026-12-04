@@ -11,10 +11,13 @@
 -- Роли family в beta_feedback_rules:
 --   beta_feedback/beta_has_family.sql
 --   beta_feedback/beta_rules_families.sql
--- Регистрация профиля (если проекта 1 нет — заглушка; четыре роли на проект 1):
+-- Регистрация профиля (если проекта 1 нет — заглушка и четыре роли; если проект 1 уже есть — read_project и write_message):
 --   beta_feedback/create_beta_profile.sql
 -- Правка проекта (manage_project):
 --   beta_feedback/update_beta_project.sql
+-- Права профилей проекта (manage_project level 1 или 2):
+--   beta_feedback/list_beta_project_rights.sql
+--   beta_feedback/save_beta_project_rights.sql
 
 -- Запись фикса:
 --   beta_feedback/insert_beta_fix.sql

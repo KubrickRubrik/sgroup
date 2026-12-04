@@ -50,15 +50,19 @@ import { adminSeal } from './seal';
 import { BetaSeal } from './sealPanel';
 import { BetaSettings } from './settingsPanel';
 import {
+  canEditProjectRights as mayEditProjectRights,
   clearBetaFeedback,
   createAdminProfile,
   insertBetaFix,
   hasFamily,
   listActiveAdmins,
+  listBetaProjectRights,
   loadSession,
+  saveBetaProjectRights,
   setBetaFixEnabled,
   setBetaFixFlag,
   setBetaFixText,
+  updateBetaProfile,
   updateBetaProject,
   type AdminListItem,
   type SessionResult,
@@ -83,6 +87,8 @@ const PROJECT_TOKEN_EMPTY = 'Введите токен бота';
 const PROJECT_CHANNEL = 'Нужен id канала Discord.';
 const PROJECT_CHANNELS = 'Нужны два разных канала.';
 const PROJECT_SAVE_FAILED = 'Не удалось сохранить.';
+const RIGHTS_LOAD_FAILED = 'Не удалось загрузить права.';
+const DISCORD_TAKEN = 'Этот Discord id уже занят';
 const HASH_REJECTED = 'хеш не подошёл';
 const NO_DATA = 'Нет данных для загрузки';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
@@ -151,9 +157,20 @@ type ViewMessage =
   | { type: 'locks'; locks: string[] }
   | { type: 'profileKey'; error: string }
   | { type: 'refreshing'; active: boolean }
-  | { type: 'projectEdit'; id: number; title: string; idChannel: string; idChannelFix: string; token: string }
+  | { type: 'projectEdit'; id: number; title: string; idChannel: string; idChannelFix: string; token: string; canEditRights: boolean }
   | { type: 'projectEditSaved' }
-  | { type: 'projectEditError'; message: string };
+  | { type: 'projectEditError'; message: string }
+  | {
+      type: 'projectRights';
+      id: number;
+      selfId: number;
+      profiles: { idProfile: number; nickname: string; rights: { family: string; level: number }[] }[];
+    }
+  | { type: 'projectRightsSaved' }
+  | { type: 'projectRightsError'; message: string }
+  | { type: 'profileEdit'; nickname: string; discordId: string }
+  | { type: 'profileEditSaved' }
+  | { type: 'profileEditError'; message: string };
 
 interface ThreadState {
   replies: Reply[];
@@ -358,6 +375,17 @@ class BetaSession implements vscode.Disposable {
       this.openProjectEdit(asInt(row.id));
       return;
     }
+    if (row.type === 'editProfile') {
+      this.openProfileEdit();
+      return;
+    }
+    if (row.type === 'saveProfile') {
+      await this.saveProfile(
+        typeof row.nickname === 'string' ? row.nickname : '',
+        typeof row.discordId === 'string' ? row.discordId : '',
+      );
+      return;
+    }
     if (row.type === 'saveProject') {
       await this.saveProject(
         asInt(row.id),
@@ -366,6 +394,14 @@ class BetaSession implements vscode.Disposable {
         typeof row.idChannelFix === 'string' ? row.idChannelFix : '',
         typeof row.token === 'string' ? row.token : '',
       );
+      return;
+    }
+    if (row.type === 'loadProjectRights') {
+      await this.loadProjectRights(asInt(row.id));
+      return;
+    }
+    if (row.type === 'saveProjectRights') {
+      await this.saveProjectRights(asInt(row.id), row.profiles);
       return;
     }
     if (row.type === 'toggleLock' && typeof row.id === 'string') {
@@ -815,6 +851,75 @@ class BetaSession implements vscode.Disposable {
     return { text: 'Не удалось очистить.', ok: false };
   }
 
+  private openProfileEdit(): void {
+    const admin = this.session?.admin;
+    if (!admin || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      return;
+    }
+    this.post({
+      type: 'profileEdit',
+      nickname: admin.nickname,
+      discordId: admin.id_discord_profile,
+    });
+  }
+
+  private async saveProfile(nickname: string, discordId: string): Promise<void> {
+    const admin = this.session?.admin;
+    if (!admin || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'profileEditError', message: HASH_REJECTED });
+      return;
+    }
+    const nextNick = nickname.trim();
+    const nextDiscord = discordId.trim();
+    if (!nextNick) {
+      this.post({ type: 'profileEditError', message: ENTER_NAME });
+      return;
+    }
+    if (!/^\d{5,}$/.test(nextDiscord)) {
+      this.post({ type: 'profileEditError', message: DISCORD_ID });
+      return;
+    }
+    const saved = await updateBetaProfile(this.key, this.adminHash, nextNick, nextDiscord);
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      this.post({
+        type: 'profileEditError',
+        message:
+          saved.reason === 'duplicate'
+            ? DISCORD_TAKEN
+            : saved.reason === 'rejected'
+              ? HASH_REJECTED
+              : PROJECT_SAVE_FAILED,
+      });
+      return;
+    }
+    const discordChanged = admin.id_discord_profile !== nextDiscord;
+    admin.nickname = nextNick;
+    admin.id_discord_profile = nextDiscord;
+    if (discordChanged) {
+      this.prefs = { ...clonePrefs(this.prefs), discord: null };
+    }
+    const listed = this.admins.find((item) => item.id_profile === admin.id_profile);
+    if (listed) {
+      listed.nickname = nextNick;
+    }
+    const stored = await this.persist();
+    if (this.disposed) {
+      return;
+    }
+    this.postShell();
+    if (!stored) {
+      this.post({ type: 'profileEditError', message: PROFILE_ERROR });
+      return;
+    }
+    this.post({ type: 'profileEditSaved' });
+    if (discordChanged) {
+      void this.ensureFace();
+    }
+  }
+
   private openProjectEdit(id: number | null): void {
     const session = this.session;
     if (!session || id === null || !this.managesProject(id)) {
@@ -831,7 +936,85 @@ class BetaSession implements vscode.Disposable {
       idChannel: project.id_channel,
       idChannelFix: project.id_channel_fix,
       token: project.token,
+      canEditRights: mayEditProjectRights(session.rules, project.id_project),
     });
+  }
+
+  private async loadProjectRights(id: number | null): Promise<void> {
+    const session = this.session;
+    if (!session || id === null || !this.canEditProjectRights(id) || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'projectRightsError', message: HASH_REJECTED });
+      return;
+    }
+    const listed = await listBetaProjectRights(this.key, this.adminHash, id);
+    if (this.disposed) {
+      return;
+    }
+    if (!listed.ok) {
+      this.post({
+        type: 'projectRightsError',
+        message: listed.reason === 'rejected' ? HASH_REJECTED : RIGHTS_LOAD_FAILED,
+      });
+      return;
+    }
+    this.post({
+      type: 'projectRights',
+      id,
+      selfId: session.admin.id_profile,
+      profiles: listed.profiles.map((profile) => ({
+        idProfile: profile.id_profile,
+        nickname: profile.nickname,
+        rights: profile.rights,
+      })),
+    });
+  }
+
+  private async saveProjectRights(id: number | null, profiles: unknown): Promise<void> {
+    const session = this.session;
+    if (!session || id === null || !this.canEditProjectRights(id) || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'projectRightsError', message: HASH_REJECTED });
+      return;
+    }
+    const saved = await saveBetaProjectRights(this.key, this.adminHash, id, profiles);
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      this.post({
+        type: 'projectRightsError',
+        message: saved.reason === 'rejected' ? HASH_REJECTED : PROJECT_SAVE_FAILED,
+      });
+      return;
+    }
+    const next = await loadSession(this.key, this.adminHash);
+    if (this.disposed) {
+      return;
+    }
+    if (!next.ok) {
+      this.post({ type: 'projectRightsError', message: PROFILE_ERROR });
+      return;
+    }
+    this.session = next;
+    const project = pickProject(next.projects, this.prefs.activeProjectId);
+    this.prefs = { ...clonePrefs(this.prefs), activeProjectId: project?.id ?? null };
+    const stored = await this.persist();
+    if (this.disposed) {
+      return;
+    }
+    if (!stored) {
+      this.post({ type: 'projectRightsError', message: PROFILE_ERROR });
+      return;
+    }
+    if (!project) {
+      this.pollGeneration += 1;
+      this.clearPollTimers();
+      this.clearChannel();
+      this.postShell();
+      this.post({ type: 'status', text: NO_PROJECTS });
+    } else {
+      this.postShell();
+    }
+    this.post({ type: 'projectRightsSaved' });
   }
 
   private async saveProject(
@@ -2363,6 +2546,15 @@ class BetaSession implements vscode.Disposable {
     return project !== undefined && hasFamily(session.rules, project.id_project, 'manage_project');
   }
 
+  private canEditProjectRights(id: number): boolean {
+    const session = this.session;
+    if (!session) {
+      return false;
+    }
+    const project = session.projects.find((item) => item.id === id);
+    return project !== undefined && mayEditProjectRights(session.rules, project.id_project);
+  }
+
   private postShell(): void {
     this.noteShell();
     if (this.shell) {
@@ -2502,18 +2694,6 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
   </section>
   <div id="chrome" hidden>
     <div class="history-bar">
-      <div class="bf-drop" id="profile-drop">
-        <button id="toolbar-profile" class="history-btn" type="button" aria-label="Профиль" aria-haspopup="menu" aria-expanded="false">${icon(PERSON)}</button>
-        <div id="profile-menu" class="bf-menu" hidden>
-          <div class="bf-menu-body">
-            <div id="profile-list" class="bf-menu-scroll"></div>
-            <div id="profile-bar" class="bf-overlay" hidden><div id="profile-thumb" class="bf-overlay-thumb"></div></div>
-          </div>
-          <div class="bf-menu-create">
-            <button class="history-btn" type="button" disabled title="Создать профиль" aria-label="Создать профиль">${icon(ADD)}</button>
-          </div>
-        </div>
-      </div>
       <div class="bf-drop" id="project-drop">
         <button id="toolbar-project" class="history-btn" type="button" aria-label="Проект" aria-haspopup="menu" aria-expanded="false">${icon(APPS)}</button>
         <div id="project-menu" class="bf-menu" hidden>
@@ -2523,6 +2703,18 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
           </div>
           <div class="bf-menu-create">
             <button class="history-btn" type="button" disabled title="Создать проект" aria-label="Создать проект">${icon(ADD)}</button>
+          </div>
+        </div>
+      </div>
+      <div class="bf-drop" id="profile-drop">
+        <button id="toolbar-profile" class="history-btn" type="button" aria-label="Профиль" aria-haspopup="menu" aria-expanded="false">${icon(PERSON)}</button>
+        <div id="profile-menu" class="bf-menu" hidden>
+          <div class="bf-menu-body">
+            <div id="profile-list" class="bf-menu-scroll"></div>
+            <div id="profile-bar" class="bf-overlay" hidden><div id="profile-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
+          <div class="bf-menu-create">
+            <button class="history-btn" type="button" disabled title="Создать профиль" aria-label="Создать профиль">${icon(ADD)}</button>
           </div>
         </div>
       </div>

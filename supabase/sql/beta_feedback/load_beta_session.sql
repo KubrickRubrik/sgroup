@@ -1,7 +1,7 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
 -- Вход: хеш совпал с одной активной строкой — админ, его роли и проекты с read_project.
--- Колонка key в ответ не входит. Каналы Discord отдаются текстом.
+-- У роли в ответе есть level. Колонка key в ответ не входит. Каналы Discord отдаются текстом.
 create or replace function public.load_beta_session(p_key text)
 returns jsonb
 language plpgsql
@@ -55,7 +55,8 @@ begin
         'id', r.id,
         'id_project', r.id_project,
         'id_profile', r.id_profile,
-        'family', r.family
+        'family', r.family,
+        'level', r.level
       ))
       from public.beta_feedback_rules r
       where r.id_profile = v_id_profile
