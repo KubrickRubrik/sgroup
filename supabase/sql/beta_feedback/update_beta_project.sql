@@ -35,7 +35,7 @@ begin
     raise exception 'bad payload' using errcode = '22023';
   end if;
   select id_project into v_project
-  from public.beta_feedback_project
+  from private.beta_feedback_project
   where id = p_id;
   if v_project is null then
     raise exception 'admin key rejected' using errcode = '42501';
@@ -45,7 +45,7 @@ begin
   end if;
   perform private.beta_begin_write(p_key, v_project);
   execute format(
-    'update public.beta_feedback_project
+    'update private.beta_feedback_project
         set title = %L,
             id_channel = %L,
             id_channel_fix = %L,

@@ -15,7 +15,7 @@ begin
     return null;
   end if;
   select count(*) into v_count
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   if v_count <> 1 then
@@ -29,7 +29,7 @@ begin
         'id_profile', a.id_profile,
         'nickname', a.nickname
       ) as item
-      from public.beta_feedback_admin a
+      from private.beta_feedback_admin a
       where a.active = true
     ) listed
   ), '[]'::jsonb);

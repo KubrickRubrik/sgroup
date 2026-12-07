@@ -21,7 +21,7 @@ begin
   end if;
   return exists (
     select 1
-    from public.beta_feedback_rules
+    from private.beta_feedback_rules
     where id_profile = v_profile
       and id_project = p_id_project
       and lower(btrim(family)) = v_family

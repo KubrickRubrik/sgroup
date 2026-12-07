@@ -50,10 +50,12 @@ import { adminSeal } from './seal';
 import { BetaSeal } from './sealPanel';
 import { BetaSettings } from './settingsPanel';
 import {
+  canCreateProject as mayCreateProject,
   canEditProjectRights as mayEditProjectRights,
   clearBetaFeedback,
   createAdminProfile,
   insertBetaFix,
+  insertBetaProject,
   hasFamily,
   listActiveAdmins,
   listBetaProjectRights,
@@ -86,6 +88,9 @@ const PROJECT_NAME_EMPTY = 'Введите название';
 const PROJECT_TOKEN_EMPTY = 'Введите токен бота';
 const PROJECT_CHANNEL = 'Нужен id канала Discord.';
 const PROJECT_CHANNELS = 'Нужны два разных канала.';
+const PROJECT_TITLE_TAKEN = 'Такое название уже есть';
+const PROJECT_CHANNEL_TAKEN = 'Канал уже занят';
+const PROJECT_DISCORD = 'Discord не принял токен или канал.';
 const PROJECT_SAVE_FAILED = 'Не удалось сохранить.';
 const RIGHTS_LOAD_FAILED = 'Не удалось загрузить права.';
 const DISCORD_TAKEN = 'Этот Discord id уже занят';
@@ -126,6 +131,7 @@ interface ShellMessage {
   projects: { id: number; title: string }[];
   activeProjectId: number | null;
   canManageProjectIds: number[];
+  canCreateProject: boolean;
   canWriteMessage: boolean;
   canWriteFix: boolean;
   fonts: FontView;
@@ -135,6 +141,8 @@ interface ShellMessage {
   showErrors: boolean;
   showIdeas: boolean;
   showMessages: boolean;
+  showAndroid: boolean;
+  showIos: boolean;
 }
 
 type ViewMessage =
@@ -157,9 +165,18 @@ type ViewMessage =
   | { type: 'locks'; locks: string[] }
   | { type: 'profileKey'; error: string }
   | { type: 'refreshing'; active: boolean }
-  | { type: 'projectEdit'; id: number; title: string; idChannel: string; idChannelFix: string; token: string; canEditRights: boolean }
+  | {
+      type: 'projectEdit';
+      creating?: boolean;
+      id: number;
+      title: string;
+      idChannel: string;
+      idChannelFix: string;
+      token: string;
+      canEditRights: boolean;
+    }
   | { type: 'projectEditSaved' }
-  | { type: 'projectEditError'; message: string }
+  | { type: 'projectEditError'; message: string; fields?: string[] }
   | {
       type: 'projectRights';
       id: number;
@@ -202,6 +219,8 @@ class BetaSession implements vscode.Disposable {
   private showErrors = true;
   private showIdeas = true;
   private showMessages = true;
+  private showAndroid = true;
+  private showIos = true;
   private fetchOldest = '';
   private fetchNewest = '';
   private fixChips: Chip[] = [];
@@ -375,6 +394,10 @@ class BetaSession implements vscode.Disposable {
       this.openProjectEdit(asInt(row.id));
       return;
     }
+    if (row.type === 'openProjectCreate') {
+      this.openProjectCreate();
+      return;
+    }
     if (row.type === 'editProfile') {
       this.openProfileEdit();
       return;
@@ -383,6 +406,15 @@ class BetaSession implements vscode.Disposable {
       await this.saveProfile(
         typeof row.nickname === 'string' ? row.nickname : '',
         typeof row.discordId === 'string' ? row.discordId : '',
+      );
+      return;
+    }
+    if (row.type === 'createProject') {
+      await this.createProject(
+        typeof row.title === 'string' ? row.title : '',
+        typeof row.idChannel === 'string' ? row.idChannel : '',
+        typeof row.idChannelFix === 'string' ? row.idChannelFix : '',
+        typeof row.token === 'string' ? row.token : '',
       );
       return;
     }
@@ -462,7 +494,13 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (row.type === 'applyFilters') {
-      await this.applyFilters(row.showErrors !== false, row.showIdeas !== false, row.showMessages !== false);
+      await this.applyFilters(
+        row.showErrors !== false,
+        row.showIdeas !== false,
+        row.showMessages !== false,
+        row.showAndroid !== false,
+        row.showIos !== false,
+      );
       return;
     }
     if (row.type === 'openThread' && typeof row.id === 'string') {
@@ -482,6 +520,7 @@ class BetaSession implements vscode.Disposable {
         row.publish === true,
         row.release === true,
         row.thanks === true,
+        fixPlatform(row.platform),
       );
     }
     if (row.type === 'setEnabled' && typeof row.id === 'string' && typeof row.fixId === 'number') {
@@ -501,6 +540,7 @@ class BetaSession implements vscode.Disposable {
         row.fixId,
         typeof row.text === 'string' ? row.text : '',
         typeof row.dialog === 'string' ? row.dialog : null,
+        fixPlatform(row.platform),
         row.webhook === true,
       );
     }
@@ -940,6 +980,23 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
+  private openProjectCreate(): void {
+    const session = this.session;
+    if (!session || !mayCreateProject(session.rules)) {
+      return;
+    }
+    this.post({
+      type: 'projectEdit',
+      creating: true,
+      id: 0,
+      title: '',
+      idChannel: '',
+      idChannelFix: '',
+      token: '',
+      canEditRights: false,
+    });
+  }
+
   private async loadProjectRights(id: number | null): Promise<void> {
     const session = this.session;
     if (!session || id === null || !this.canEditProjectRights(id) || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
@@ -1080,6 +1137,92 @@ class BetaSession implements vscode.Disposable {
     if (active && feedChanged) {
       await this.reloadChannel();
     }
+  }
+
+  private async createProject(title: string, channel: string, fix: string, token: string): Promise<void> {
+    const session = this.session;
+    if (!session || !mayCreateProject(session.rules) || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'projectEditError', message: HASH_REJECTED });
+      return;
+    }
+    const nextTitle = title.trim();
+    const nextChannel = channel.trim();
+    const nextFix = fix.trim();
+    const nextToken = token.trim();
+    const invalid = projectFieldError(nextTitle, nextChannel, nextFix, nextToken);
+    if (invalid) {
+      this.post({ type: 'projectEditError', message: invalid });
+      return;
+    }
+    const [bugsGuild, fixGuild] = await Promise.all([
+      channelGuildId(nextToken, nextChannel),
+      channelGuildId(nextToken, nextFix),
+    ]);
+    if (this.disposed) {
+      return;
+    }
+    if (!this.session || !mayCreateProject(this.session.rules)) {
+      this.post({ type: 'projectEditError', message: HASH_REJECTED });
+      return;
+    }
+    if (!bugsGuild || !fixGuild) {
+      const fields = [
+        ...(!bugsGuild ? ['bugs'] : []),
+        ...(!fixGuild ? ['fix'] : []),
+        ...(!bugsGuild && !fixGuild ? ['token'] : []),
+      ];
+      this.post({ type: 'projectEditError', message: PROJECT_DISCORD, fields });
+      return;
+    }
+    const saved = await insertBetaProject(this.key, this.adminHash, {
+      title: nextTitle,
+      id_channel: nextChannel,
+      id_channel_fix: nextFix,
+      token: nextToken,
+    });
+    if (this.disposed) {
+      return;
+    }
+    if (!saved.ok) {
+      const message =
+        saved.reason === 'rejected'
+          ? HASH_REJECTED
+          : saved.reason === 'title'
+            ? PROJECT_TITLE_TAKEN
+            : saved.reason === 'channel'
+              ? PROJECT_CHANNEL_TAKEN
+              : PROJECT_SAVE_FAILED;
+      this.post({ type: 'projectEditError', message });
+      return;
+    }
+    const next = await loadSession(this.key, this.adminHash);
+    if (this.disposed) {
+      return;
+    }
+    if (!next.ok) {
+      this.post({ type: 'projectEditError', message: PROFILE_ERROR });
+      return;
+    }
+    const project = next.projects.find((item) => item.id === saved.id);
+    if (!project) {
+      this.session = next;
+      this.postShell();
+      this.post({ type: 'projectEditError', message: PROFILE_ERROR });
+      return;
+    }
+    this.session = next;
+    this.prefs = { ...clonePrefs(this.prefs), activeProjectId: project.id };
+    if (!(await this.persist())) {
+      if (!this.disposed) {
+        this.post({ type: 'projectEditError', message: PROFILE_ERROR });
+      }
+      return;
+    }
+    if (this.disposed) {
+      return;
+    }
+    this.post({ type: 'projectEditSaved' });
+    await this.reloadChannel();
   }
 
   private async selectProject(id: number | null): Promise<void> {
@@ -1561,16 +1704,39 @@ class BetaSession implements vscode.Disposable {
     await this.reloadChannel();
   }
 
-  private async applyFilters(showErrors: boolean, showIdeas: boolean, showMessages: boolean): Promise<void> {
+  private async applyFilters(
+    showErrors: boolean,
+    showIdeas: boolean,
+    showMessages: boolean,
+    showAndroid: boolean,
+    showIos: boolean,
+  ): Promise<void> {
     const changed =
-      this.showErrors !== showErrors || this.showIdeas !== showIdeas || this.showMessages !== showMessages;
+      this.showErrors !== showErrors ||
+      this.showIdeas !== showIdeas ||
+      this.showMessages !== showMessages ||
+      this.showAndroid !== showAndroid ||
+      this.showIos !== showIos;
     this.showErrors = showErrors;
     this.showIdeas = showIdeas;
     this.showMessages = showMessages;
+    this.showAndroid = showAndroid;
+    this.showIos = showIos;
     this.postShell();
     if (changed) {
       await this.reloadChannel();
     }
+  }
+
+  /** Bugs and suggestions only. Empty platform stays when both OS filters are on. */
+  private keepPlatform(platform: Chip['platform']): boolean {
+    if (platform === 'android') {
+      return this.showAndroid;
+    }
+    if (platform === 'ios') {
+      return this.showIos;
+    }
+    return this.showAndroid && this.showIos;
   }
 
   private keepChip(chip: Chip): boolean {
@@ -1578,10 +1744,10 @@ class BetaSession implements vscode.Disposable {
       return this.showMessages || isBetaFixText(chip.text);
     }
     if (chip.tone === 'idea') {
-      return this.showIdeas;
+      return this.showIdeas && this.keepPlatform(chip.platform);
     }
     if (chip.tone === 'error') {
-      return this.showErrors;
+      return this.showErrors && this.keepPlatform(chip.platform);
     }
     return true;
   }
@@ -1813,6 +1979,7 @@ class BetaSession implements vscode.Disposable {
     publish: boolean,
     release: boolean,
     thanks: boolean,
+    platform: 1 | 2 | 3 | 0,
   ): Promise<void> {
     const text = raw.trim();
     if (!text || !this.session) {
@@ -1866,7 +2033,11 @@ class BetaSession implements vscode.Disposable {
         this.post({ type: 'sendResult', accepted: false, notice: dialog.notice });
         return;
       }
-      await this.sendBetaFix(text, ids, nick, dialog.text, publish, release, thanks);
+      if (platform !== 1 && platform !== 2 && platform !== 3) {
+        this.post({ type: 'sendResult', accepted: false, notice: SEND_REFUSED });
+        return;
+      }
+      await this.sendBetaFix(text, ids, nick, dialog.text, publish, release, thanks, platform);
       return;
     }
     if (!this.canFamily('write_message')) {
@@ -1904,13 +2075,14 @@ class BetaSession implements vscode.Disposable {
     publish: boolean,
     release: boolean,
     thanks: boolean,
+    platform: 1 | 2 | 3,
   ): Promise<void> {
     const reportIds = this.reportIds(ids);
     if (!reportIds) {
       this.post({ type: 'sendResult', accepted: false, notice: NO_REPORT_ID });
       return;
     }
-    const saved = await this.saveBetaFix(text, ids, reportIds, dialog, publish, release, thanks);
+    const saved = await this.saveBetaFix(text, ids, reportIds, dialog, publish, release, thanks, platform);
     if (this.disposed) {
       return;
     }
@@ -1930,6 +2102,7 @@ class BetaSession implements vscode.Disposable {
       publish,
       release,
       thanks,
+      platform,
     );
     if (this.disposed) {
       return;
@@ -1951,6 +2124,7 @@ class BetaSession implements vscode.Disposable {
     enabled: boolean,
     release: boolean,
     thanks: boolean,
+    platform: 1 | 2 | 3,
   ): Promise<boolean> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
@@ -1974,6 +2148,7 @@ class BetaSession implements vscode.Disposable {
       enabled,
       release,
       thanks,
+      platform,
     });
     const posted = await this.deliver(fixChannel, text, '', embed);
     if (!posted) {
@@ -2089,6 +2264,7 @@ class BetaSession implements vscode.Disposable {
     enabled: boolean,
     release: boolean,
     thanks: boolean,
+    platform: 1 | 2 | 3,
   ): Promise<{ ok: true; fixId: number } | { ok: false; detail: string }> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
@@ -2105,6 +2281,7 @@ class BetaSession implements vscode.Disposable {
       enabled,
       release,
       thanks,
+      platform,
     });
   }
 
@@ -2204,6 +2381,7 @@ class BetaSession implements vscode.Disposable {
     fixId: number,
     raw: string,
     dialogRaw: string | null,
+    platform: 1 | 2 | 3 | 0,
     webhook: boolean,
   ): Promise<void> {
     const text = raw.trim();
@@ -2218,6 +2396,7 @@ class BetaSession implements vscode.Disposable {
     const channel = project?.id_channel_fix || this.fixChannelId;
     const previousText = chip?.text.trim() ?? '';
     const previousDialog = release?.dialog.trim() ? release.dialog.trim() : null;
+    const previousPlatform = release && (release.platform === 1 || release.platform === 2 || release.platform === 3) ? release.platform : 3;
     if (
       !chip ||
       !release ||
@@ -2246,7 +2425,11 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'editResult', id: messageId, ok: false, notice: dialog.notice });
       return;
     }
-    const saved = await setBetaFixText(this.key, this.adminHash, fixId, text, dialog.text);
+    if (platform !== 1 && platform !== 2 && platform !== 3) {
+      this.post({ type: 'editResult', id: messageId, ok: false, notice: EDIT_FAILED });
+      return;
+    }
+    const saved = await setBetaFixText(this.key, this.adminHash, fixId, text, dialog.text, platform);
     if (this.disposed) {
       return;
     }
@@ -2261,6 +2444,7 @@ class BetaSession implements vscode.Disposable {
       messageId,
       text,
       dialog.text,
+      platform,
       this.hooks[channel],
       webhook,
     );
@@ -2268,7 +2452,7 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (!patched) {
-      const reverted = await setBetaFixText(this.key, this.adminHash, fixId, previousText, previousDialog);
+      const reverted = await setBetaFixText(this.key, this.adminHash, fixId, previousText, previousDialog, previousPlatform);
       if (this.disposed) {
         return;
       }
@@ -2283,7 +2467,7 @@ class BetaSession implements vscode.Disposable {
     const next: Chip = {
       ...chip,
       text,
-      release: { ...release, dialog: dialog.text ?? '' },
+      release: { ...release, dialog: dialog.text ?? '', platform },
     };
     const index = this.fixChips.findIndex((item) => item.id === messageId);
     if (index >= 0) {
@@ -2580,6 +2764,7 @@ class BetaSession implements vscode.Disposable {
       canManageProjectIds: session.projects
         .filter((project) => hasFamily(session.rules, project.id_project, 'manage_project'))
         .map((project) => project.id),
+      canCreateProject: mayCreateProject(session.rules),
       canWriteMessage: this.canFamily('write_message'),
       canWriteFix: this.canFamily('write_fix'),
       fonts: fontsOf(this.prefs),
@@ -2589,6 +2774,8 @@ class BetaSession implements vscode.Disposable {
       showErrors: this.showErrors,
       showIdeas: this.showIdeas,
       showMessages: this.showMessages,
+      showAndroid: this.showAndroid,
+      showIos: this.showIos,
     };
   }
 
@@ -2702,7 +2889,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
             <div id="project-bar" class="bf-overlay" hidden><div id="project-thumb" class="bf-overlay-thumb"></div></div>
           </div>
           <div class="bf-menu-create">
-            <button class="history-btn" type="button" disabled title="Создать проект" aria-label="Создать проект">${icon(ADD)}</button>
+            <button id="project-create" class="history-btn" type="button" disabled title="Создать проект" aria-label="Создать проект">${icon(ADD)}</button>
           </div>
         </div>
       </div>
@@ -2733,6 +2920,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     </div>
     <div class="bf-filters">
       <button id="sort-order" class="history-btn" type="button" aria-pressed="false" title="Сначала старые" aria-label="Сначала старые"><span class="scale-ico scale-ico-sort"></span></button>
+      <button id="filter-android" class="history-btn review-filter os-filter" type="button" aria-pressed="true" aria-label="Android"></button>
+      <button id="filter-ios" class="history-btn review-filter os-filter" type="button" aria-pressed="true" aria-label="iOS"></button>
       <button id="filter-errors" class="history-btn review-filter" type="button" aria-pressed="true">Ошибки</button>
       <button id="filter-ideas" class="history-btn review-filter" type="button" aria-pressed="true">Предложения</button>
       <button id="filter-messages" class="history-btn review-filter" type="button" aria-pressed="true">Сообщения</button>
@@ -2763,6 +2952,16 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
             <label class="bf-talk-switch">
               <span class="bf-talk-switch-name">Релизный фикс</span>
               <input id="bf-talk-fix" type="checkbox" />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">Android</span>
+              <input id="bf-talk-android" type="checkbox" checked disabled />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">iOS</span>
+              <input id="bf-talk-ios" type="checkbox" checked disabled />
               <span class="bf-talk-switch-ui" aria-hidden="true"></span>
             </label>
             <label class="bf-talk-switch">
@@ -2821,6 +3020,16 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
               <input id="bf-fix-dialog" type="checkbox" />
               <span class="bf-talk-switch-ui" aria-hidden="true"></span>
             </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">Android</span>
+              <input id="bf-fix-android" type="checkbox" checked />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
+            <label class="bf-talk-switch">
+              <span class="bf-talk-switch-name">iOS</span>
+              <input id="bf-fix-ios" type="checkbox" checked />
+              <span class="bf-talk-switch-ui" aria-hidden="true"></span>
+            </label>
           </div>
         </div>
         <div id="bf-fix-dialog-field" class="bf-talk-field" hidden>
@@ -2874,6 +3083,10 @@ function stringList(value: unknown): string[] {
     return [];
   }
   return value.filter((item): item is string => typeof item === 'string' && item.length > 0);
+}
+
+function fixPlatform(value: unknown): 1 | 2 | 3 | 0 {
+  return value === 1 || value === 2 || value === 3 ? value : 0;
 }
 
 function dialogPayload(

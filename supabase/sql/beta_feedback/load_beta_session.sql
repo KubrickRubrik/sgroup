@@ -20,7 +20,7 @@ begin
     return null;
   end if;
   select count(*) into v_count
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   if v_count <> 1 then
@@ -39,7 +39,7 @@ begin
     v_nickname,
     v_active,
     v_discord
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   return jsonb_build_object(
@@ -58,7 +58,7 @@ begin
         'family', r.family,
         'level', r.level
       ))
-      from public.beta_feedback_rules r
+      from private.beta_feedback_rules r
       where r.id_profile = v_id_profile
     ), '[]'::jsonb),
     'projects', coalesce((
@@ -70,10 +70,10 @@ begin
         'id_channel_fix', coalesce(p.id_channel_fix::text, ''),
         'token', p.token
       ))
-      from public.beta_feedback_project p
+      from private.beta_feedback_project p
       where p.id_project in (
         select r.id_project
-        from public.beta_feedback_rules r
+        from private.beta_feedback_rules r
         where r.id_profile = v_id_profile
           and lower(btrim(r.family)) = 'read_project'
       )

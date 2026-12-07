@@ -22,25 +22,25 @@ begin
     raise exception 'bad payload' using errcode = '22023';
   end if;
   select count(*) into v_count
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   if v_count <> 1 then
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   select id into v_id
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   if exists (
     select 1
-    from public.beta_feedback_admin
+    from private.beta_feedback_admin
     where id <> v_id
       and id_discord_profile::text = v_discord
   ) then
     raise exception 'duplicate discord' using errcode = '23505';
   end if;
-  update public.beta_feedback_admin
+  update private.beta_feedback_admin
   set nickname = v_nick,
       id_discord_profile = v_discord
   where id = v_id;

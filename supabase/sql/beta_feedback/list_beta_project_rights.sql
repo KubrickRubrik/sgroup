@@ -20,7 +20,7 @@ begin
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   select id_project into v_project
-  from public.beta_feedback_project
+  from private.beta_feedback_project
   where id = p_id;
   if v_project is null then
     raise exception 'admin key rejected' using errcode = '42501';
@@ -30,7 +30,7 @@ begin
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   select level into v_level
-  from public.beta_feedback_rules
+  from private.beta_feedback_rules
   where id_profile = v_caller
     and id_project = v_project
     and lower(btrim(family)) = 'manage_project';
@@ -48,17 +48,17 @@ begin
             'family', lower(btrim(r.family)),
             'level', r.level
           ) order by lower(btrim(r.family)))
-          from public.beta_feedback_rules r
+          from private.beta_feedback_rules r
           where r.id_profile = a.id_profile
             and r.id_project = v_project
             and lower(btrim(r.family)) in ('manage_project', 'read_project', 'write_message', 'write_fix')
             and r.level in (1, 2, 3)
         ), '[]'::jsonb)
       ) as item
-      from public.beta_feedback_admin a
+      from private.beta_feedback_admin a
       where exists (
         select 1
-        from public.beta_feedback_rules linked
+        from private.beta_feedback_rules linked
         where linked.id_profile = a.id_profile
           and linked.id_project = v_project
       )

@@ -5,9 +5,10 @@
 -- Произвольную family клиент подставить не может.
 -- Если beta_feedback_project пуста, функция заводит заглушку: название «Проект»,
 -- в оба канала текст «id канала», токен «-». Настоящие канал и токен бота ставятся правкой проекта.
--- Прямой INSERT/UPDATE/DELETE в beta_feedback_rules у anon и authenticated снимается:
--- иначе обладатель publishable-ключа выдал бы себе любую роль.
--- Проверочный код лежит в beta_feedback_code. Обладатель publishable-ключа эту таблицу не читает.
+-- Таблицы beta_feedback лежат в private.
+-- Прямой доступ к ним у anon, authenticated и service_role снят: иначе обладатель
+-- publishable-ключа выдал бы себе роль или прочитал хеш, проверочный код и токен бота.
+-- Проверочный код лежит в private.beta_feedback_code. Обладатель publishable-ключа эту таблицу не читает.
 -- Создать профиль он может, только если знает активный code. Хеш пароля сессию не открывает.
 -- Повтор ненулевого Discord id останавливает скрипт до замены функции. Строки не удаляются.
 
@@ -15,7 +16,7 @@ do $$
 begin
   if exists (
     select 1
-    from public.beta_feedback_admin
+    from private.beta_feedback_admin
     where id_discord_profile is not null
     group by id_discord_profile::text
     having count(*) > 1
@@ -25,7 +26,7 @@ begin
 end $$;
 
 create unique index if not exists beta_feedback_admin_discord_key
-  on public.beta_feedback_admin (id_discord_profile);
+  on private.beta_feedback_admin (id_discord_profile);
 
 drop function if exists public.create_beta_profile(text, text, text);
 
@@ -59,7 +60,7 @@ begin
   end if;
   if not exists (
     select 1
-    from public.beta_feedback_code
+    from private.beta_feedback_code
     where code = v_code::uuid
       and active = true
   ) then
@@ -67,39 +68,39 @@ begin
   end if;
   if exists (
     select 1
-    from public.beta_feedback_admin
+    from private.beta_feedback_admin
     where "key" = p_key
   ) then
     raise exception 'duplicate key' using errcode = '23505';
   end if;
   if exists (
     select 1
-    from public.beta_feedback_admin
+    from private.beta_feedback_admin
     where id_discord_profile::text = v_discord
   ) then
     raise exception 'duplicate key' using errcode = '23505';
   end if;
   select exists (
     select 1
-    from public.beta_feedback_project
+    from private.beta_feedback_project
     where id_project = 1
   ) into v_had_project;
   if not exists (
     select 1
-    from public.beta_feedback_project
+    from private.beta_feedback_project
   ) then
     begin
       -- id и id_project оба identity. Явные единицы нужны, чтобы роли легли
       -- на проект 1 и после truncate, когда счётчики уже сброшены.
-      insert into public.beta_feedback_project (
+      insert into private.beta_feedback_project (
         id, id_project, title, id_channel, token, id_channel_fix
       ) overriding system value
       values (1, 1, 'Проект', 'id канала', '-', 'id канала');
-      v_seq := pg_get_serial_sequence('public.beta_feedback_project', 'id');
+      v_seq := pg_get_serial_sequence('private.beta_feedback_project', 'id');
       if v_seq is not null then
         perform setval(v_seq, 1, true);
       end if;
-      v_seq := pg_get_serial_sequence('public.beta_feedback_project', 'id_project');
+      v_seq := pg_get_serial_sequence('private.beta_feedback_project', 'id_project');
       if v_seq is not null then
         perform setval(v_seq, 1, true);
       end if;
@@ -107,7 +108,7 @@ begin
       when unique_violation then
         if not exists (
           select 1
-          from public.beta_feedback_project
+          from private.beta_feedback_project
           where id_project = 1
         ) then
           raise exception 'code 15' using errcode = '22023';
@@ -120,7 +121,7 @@ begin
     end;
   end if;
   begin
-    insert into public.beta_feedback_admin (nickname, key, id_discord_profile, active)
+    insert into private.beta_feedback_admin (nickname, key, id_discord_profile, active)
     values (v_nick, p_key, v_discord, true)
     returning id_profile into v_profile;
     if v_profile is null then
@@ -135,12 +136,12 @@ begin
   end;
   begin
     if v_had_project then
-      insert into public.beta_feedback_rules (id_profile, family, id_project)
+      insert into private.beta_feedback_rules (id_profile, family, id_project)
       values
         (v_profile, 'read_project', 1),
         (v_profile, 'write_message', 1);
     else
-      insert into public.beta_feedback_rules (id_profile, family, id_project)
+      insert into private.beta_feedback_rules (id_profile, family, id_project)
       values
         (v_profile, 'manage_project', 1),
         (v_profile, 'read_project', 1),
@@ -156,6 +157,10 @@ $$;
 
 revoke all on function public.create_beta_profile(text, text, text, text) from public;
 grant execute on function public.create_beta_profile(text, text, text, text) to anon, authenticated, service_role;
-revoke insert, update, delete on table public.beta_feedback_rules from public, anon, authenticated;
-revoke all on table public.beta_feedback_code from public, anon, authenticated;
+revoke all on table private.beta_feedback_admin from public, anon, authenticated, service_role;
+revoke all on table private.beta_feedback_rules from public, anon, authenticated, service_role;
+revoke all on table private.beta_feedback_code from public, anon, authenticated, service_role;
+revoke all on table private.beta_feedback_project from public, anon, authenticated, service_role;
+revoke all on table private.beta_feedback_fixes from public, anon, authenticated, service_role;
+revoke all on table private.beta_feedback_fixes_links from public, anon, authenticated, service_role;
 notify pgrst, 'reload schema';

@@ -15,19 +15,19 @@ begin
     return null;
   end if;
   select count(*) into v_count
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   if v_count <> 1 then
     return null;
   end if;
   select id_profile into v_profile
-  from public.beta_feedback_admin
+  from private.beta_feedback_admin
   where active = true
     and "key" = p_key;
   if not exists (
     select 1
-    from public.beta_feedback_rules
+    from private.beta_feedback_rules
     where id_profile = v_profile
       and id_project = p_id_project
   ) then

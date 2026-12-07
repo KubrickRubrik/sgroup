@@ -26,7 +26,7 @@ begin
   end if;
   if not exists (
     select 1
-    from public.beta_feedback_code
+    from private.beta_feedback_code
     where code = v_code::uuid
       and active = true
   ) then
@@ -38,23 +38,23 @@ begin
   perform set_config('beta.admin_tx', pg_current_xact_id()::text, true);
   if v_scope = 'projects' then
     truncate table
-      public.beta_feedback_fixes_links,
-      public.beta_feedback_fixes,
-      public.beta_feedback_rules,
-      public.beta_feedback_admin,
-      public.beta_feedback_project
+      private.beta_feedback_fixes_links,
+      private.beta_feedback_fixes,
+      private.beta_feedback_rules,
+      private.beta_feedback_admin,
+      private.beta_feedback_project
     restart identity;
   elsif v_scope = 'users' then
     truncate table
-      public.beta_feedback_fixes_links,
-      public.beta_feedback_fixes,
-      public.beta_feedback_rules,
-      public.beta_feedback_admin
+      private.beta_feedback_fixes_links,
+      private.beta_feedback_fixes,
+      private.beta_feedback_rules,
+      private.beta_feedback_admin
     restart identity;
   else
     truncate table
-      public.beta_feedback_fixes_links,
-      public.beta_feedback_fixes
+      private.beta_feedback_fixes_links,
+      private.beta_feedback_fixes
     restart identity;
   end if;
   for r in
@@ -69,7 +69,7 @@ begin
     join pg_catalog.pg_class c on c.oid = a.attrelid
     join pg_catalog.pg_namespace n on n.oid = c.relnamespace
     left join pg_catalog.pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-    where n.nspname = 'public'
+    where n.nspname = 'private'
       and (
         c.relname in ('beta_feedback_fixes', 'beta_feedback_fixes_links')
         or (

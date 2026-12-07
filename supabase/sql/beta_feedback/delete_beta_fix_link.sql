@@ -14,13 +14,13 @@ begin
     raise exception 'bad payload' using errcode = '22023';
   end if;
   select fix_id into v_fix_id
-  from public.beta_feedback_fixes_links
+  from private.beta_feedback_fixes_links
   where id = p_id;
   if v_fix_id is null then
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   select id_project into v_project
-  from public.beta_feedback_fixes
+  from private.beta_feedback_fixes
   where fix_id = v_fix_id;
   if v_project is null then
     raise exception 'admin key rejected' using errcode = '42501';
@@ -29,7 +29,7 @@ begin
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   perform private.beta_begin_write(p_key, v_project);
-  delete from public.beta_feedback_fixes_links where id = p_id;
+  delete from private.beta_feedback_fixes_links where id = p_id;
 end;
 $$;
 revoke all on function public.delete_beta_fix_link(text, bigint) from public;

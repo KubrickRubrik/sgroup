@@ -431,6 +431,29 @@ button.pill {
   object-fit: cover;
 }
 
+.pill-os {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 16px;
+  justify-content: center;
+  width: 16px;
+}
+
+.pill-os svg {
+  display: block;
+  height: 16px;
+  width: 16px;
+}
+
+.pill-os.is-android {
+  color: #95cf00;
+}
+
+.pill-os.is-ios {
+  color: #fff;
+}
+
 .chevron {
   color: currentColor;
   display: inline-flex;
@@ -744,6 +767,13 @@ button.pill {
   font-size: calc(13px * var(--bf-chip, 1) * var(--bf-scale, 1));
   font-weight: 600;
   min-width: 0;
+}
+
+.release-os {
+  align-items: center;
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
 }
 
 .release-reports {
@@ -1574,6 +1604,17 @@ button.pill {
 
 .bf-filters-spacer {
   flex: 1;
+}
+
+.bf-filters .history-btn.review-filter.os-filter {
+  line-height: 0;
+  padding: 2px 6px;
+}
+
+.bf-filters .os-filter svg {
+  display: block;
+  height: 14px;
+  width: 14px;
 }
 
 .bf-filters .history-btn.review-filter {

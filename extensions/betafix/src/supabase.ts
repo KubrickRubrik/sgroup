@@ -45,6 +45,16 @@ export function canEditProjectRights(rules: RuleRow[], idProject: number): boole
   return level === 1 || level === 2;
 }
 
+/** New project from the menu. Level 3 on every project does not pass. */
+export function canCreateProject(rules: RuleRow[]): boolean {
+  return rules.some((rule) => {
+    if (rule.family.trim().toLowerCase() !== 'manage_project') {
+      return false;
+    }
+    return rule.level === 1 || rule.level === 2;
+  });
+}
+
 export interface ProjectRow {
   id: number;
   id_project: number;
@@ -64,6 +74,8 @@ export interface BetaFixInsert {
   enabled: boolean;
   release: boolean;
   thanks: boolean;
+  /** 1 Android, 2 iOS, 3 both. */
+  platform: 1 | 2 | 3;
 }
 
 export interface AdminListItem {
@@ -176,8 +188,14 @@ export async function insertBetaFix(
   adminHash: string,
   row: BetaFixInsert,
 ): Promise<{ ok: true; fixId: number } | { ok: false; detail: string }> {
-  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !row.text.trim()) {
-    return { ok: false, detail: 'пустой ключ, хеш или текст' };
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !row.text.trim() ||
+    !isFixPlatform(row.platform)
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, текст или платформа' };
   }
   const ids = row.reply_to_id_message.filter((id) => /^\d{5,}$/.test(id));
   const result = await write(key, '/rpc/insert_beta_fix', {
@@ -190,6 +208,7 @@ export async function insertBetaFix(
     p_enabled: row.enabled,
     p_release: row.release,
     p_thanks: row.thanks,
+    p_platform: row.platform,
   });
   const fixId = result.ok ? asInt(result.body) : undefined;
   if (result.ok && fixId !== undefined && fixId >= 1) {
@@ -230,6 +249,7 @@ export async function setBetaFixText(
   fixId: number,
   text: string,
   dialog: string | null,
+  platform: 1 | 2 | 3,
 ): Promise<{ ok: true } | { ok: false; detail: string }> {
   const body = text.trim();
   if (
@@ -239,9 +259,10 @@ export async function setBetaFixText(
     !Number.isSafeInteger(fixId) ||
     fixId < 1 ||
     !body ||
-    body.length > 8000
+    body.length > 8000 ||
+    !isFixPlatform(platform)
   ) {
-    return { ok: false, detail: 'пустой ключ, хеш, fix_id или текст' };
+    return { ok: false, detail: 'пустой ключ, хеш, fix_id, текст или платформа' };
   }
   const quote = dialog === null ? null : dialog.trim();
   if (quote !== null && (quote.length === 0 || quote.length > 1024)) {
@@ -252,6 +273,7 @@ export async function setBetaFixText(
     p_fix_id: fixId,
     p_text: body,
     p_dialog: quote,
+    p_platform: platform,
   });
   if (result.ok) {
     return { ok: true };
@@ -299,6 +321,10 @@ export interface BetaProjectUpdate {
 export type UpdateProjectResult =
   | { ok: true }
   | { ok: false; reason: 'rejected' | 'unavailable' };
+
+export type CreateProjectResult =
+  | { ok: true; id: number }
+  | { ok: false; reason: 'rejected' | 'title' | 'channel' | 'unavailable' };
 
 export type UpdateProfileResult =
   | { ok: true }
@@ -418,6 +444,45 @@ export async function updateBetaProject(
   return { ok: true };
 }
 
+export async function insertBetaProject(
+  key: string,
+  adminHash: string,
+  row: Omit<BetaProjectUpdate, 'id'>,
+): Promise<CreateProjectResult> {
+  const title = row.title.trim();
+  const channel = row.id_channel.trim();
+  const fix = row.id_channel_fix.trim();
+  const token = row.token.trim();
+  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash)) {
+    return { ok: false, reason: 'rejected' };
+  }
+  if (
+    !title ||
+    !token ||
+    /[\r\n]/.test(token) ||
+    !/^\d{5,}$/.test(channel) ||
+    !/^\d{5,}$/.test(fix) ||
+    channel === fix
+  ) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  const result = await write(key, '/rpc/create_beta_project', {
+    p_key: adminHash,
+    p_title: title,
+    p_id_channel: channel,
+    p_id_channel_fix: fix,
+    p_token: token,
+  });
+  if (!result.ok) {
+    return { ok: false, reason: createProjectReason(result.status, result.detail) };
+  }
+  const id = asInt(result.body);
+  if (id === undefined || id < 1) {
+    return { ok: false, reason: 'unavailable' };
+  }
+  return { ok: true, id };
+}
+
 export type ClearBetaResult =
   | { ok: true }
   | { ok: false; reason: 'rejected' | 'unavailable' };
@@ -448,8 +513,28 @@ export async function clearBetaFeedback(
   return { ok: false, reason: 'unavailable' };
 }
 
+function isFixPlatform(value: unknown): value is 1 | 2 | 3 {
+  return value === 1 || value === 2 || value === 3;
+}
+
 function failureReason(status: number): 'rejected' | 'unavailable' {
   return status === 401 || status === 403 ? 'rejected' : 'unavailable';
+}
+
+function createProjectReason(
+  status: number,
+  detail: string,
+): 'rejected' | 'title' | 'channel' | 'unavailable' {
+  if (/title taken/i.test(detail)) {
+    return 'title';
+  }
+  if (/channel taken/i.test(detail)) {
+    return 'channel';
+  }
+  if (status === 401 || status === 403 || /admin key rejected/i.test(detail)) {
+    return 'rejected';
+  }
+  return 'unavailable';
 }
 
 async function request(key: string, pathAndQuery: string): Promise<RequestResult> {

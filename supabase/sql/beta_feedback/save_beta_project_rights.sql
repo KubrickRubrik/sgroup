@@ -39,7 +39,7 @@ begin
     raise exception 'bad payload' using errcode = '22023';
   end if;
   select id_project into v_project
-  from public.beta_feedback_project
+  from private.beta_feedback_project
   where id = p_id;
   if v_project is null then
     raise exception 'admin key rejected' using errcode = '42501';
@@ -49,7 +49,7 @@ begin
     raise exception 'admin key rejected' using errcode = '42501';
   end if;
   select level into v_own_level
-  from public.beta_feedback_rules
+  from private.beta_feedback_rules
   where id_profile = v_caller
     and id_project = v_project
     and lower(btrim(family)) = 'manage_project';
@@ -74,7 +74,7 @@ begin
     v_seen := array_append(v_seen, v_profile);
     if not exists (
       select 1
-      from public.beta_feedback_rules
+      from private.beta_feedback_rules
       where id_profile = v_profile
         and id_project = v_project
     ) then
@@ -113,19 +113,19 @@ begin
   loop
     v_profile := (v_item->>'id_profile')::bigint;
     v_rights := v_item->'rights';
-    delete from public.beta_feedback_rules
+    delete from private.beta_feedback_rules
     where id_profile = v_profile
       and id_project = v_project
       and lower(btrim(family)) in ('manage_project', 'read_project', 'write_message', 'write_fix', 'user');
     if jsonb_array_length(v_rights) = 0 then
-      insert into public.beta_feedback_rules (id_profile, family, level, id_project)
+      insert into private.beta_feedback_rules (id_profile, family, level, id_project)
       values (v_profile, 'user', 1, v_project);
     else
       for v_right in
         select g.value
         from jsonb_array_elements(v_rights) as g(value)
       loop
-        insert into public.beta_feedback_rules (id_profile, family, level, id_project)
+        insert into private.beta_feedback_rules (id_profile, family, level, id_project)
         values (
           v_profile,
           lower(btrim(v_right->>'family')),

@@ -37,6 +37,8 @@
   const pageRefresh = document.getElementById('page-refresh');
   const pageBags = document.getElementById('page-bags');
   const pageFixes = document.getElementById('page-fixes');
+  const filterAndroid = document.getElementById('filter-android');
+  const filterIos = document.getElementById('filter-ios');
   const filterErrors = document.getElementById('filter-errors');
   const filterIdeas = document.getElementById('filter-ideas');
   const filterMessages = document.getElementById('filter-messages');
@@ -56,6 +58,7 @@
   const projectList = document.getElementById('project-list');
   const projectBar = document.getElementById('project-bar');
   const projectThumb = document.getElementById('project-thumb');
+  const projectCreate = document.getElementById('project-create');
   const collapseButton = document.getElementById('toolbar-collapse');
   const explorerButton = document.getElementById('toolbar-explorer');
   const sealButton = document.getElementById('toolbar-seal');
@@ -65,6 +68,8 @@
   const talkSwitches = document.getElementById('bf-talk-switches');
   const talkTargets = document.getElementById('bf-talk-targets');
   const talkFix = document.getElementById('bf-talk-fix');
+  const talkAndroid = document.getElementById('bf-talk-android');
+  const talkIos = document.getElementById('bf-talk-ios');
   const talkRelease = document.getElementById('bf-talk-release');
   const talkReleaseName = document.getElementById('bf-talk-release-name');
   const talkThanks = document.getElementById('bf-talk-thanks');
@@ -84,6 +89,8 @@
   const fixEditForm = document.getElementById('bf-fix-edit');
   const fixClose = document.getElementById('bf-fix-close');
   const fixDialogToggle = document.getElementById('bf-fix-dialog');
+  const fixAndroid = document.getElementById('bf-fix-android');
+  const fixIos = document.getElementById('bf-fix-ios');
   const fixDialogField = document.getElementById('bf-fix-dialog-field');
   const fixDialogInput = document.getElementById('bf-fix-dialog-input');
   const fixDialogBar = document.getElementById('bf-fix-dialog-bar');
@@ -102,6 +109,14 @@
     'M21.5 6.5V17.5L12 23L2.5 17.5V6.5L12 1L21.5 6.5ZM12 10C10.8954 10 10 10.8954 10 12C10 13.1046 10.8954 14 12 14C13.1046 14 14 13.1046 14 12C14 10.8954 13.1046 10 12 10Z';
   /** Path from extensions/syn3/assets/bolt.svg — suggestion chip avatar and release flag. */
   const BOLT = 'M13 10H20L11 23V14H4L13 1V10Z';
+  /** Path from extensions/syn3/assets/android.svg — bug and suggestion chip, green. */
+  const ANDROID =
+    'M112.368,40.466c-4.222,0-7.64,3.326-7.64,7.428 v31.797c0,4.102,3.418,7.428,7.64,7.428c4.214,0,7.632-3.326,7.632-7.428V47.894C120,43.793,116.582,40.466,112.368,40.466z M15.64,40.466c-4.222,0-7.64,3.326-7.64,7.428v31.797c0,4.102,3.418,7.428,7.64,7.428c4.214,0,7.632-3.326,7.632-7.428V47.894 C23.272,43.793,19.854,40.466,15.64,40.466z M28.917,40.466h-0.549v54.503c0,4.327,3.611,7.85,8.065,7.85h5.815 c-0.201,0.655-0.309,1.34-0.309,2.062v15.692c0,4.102,3.426,7.428,7.64,7.428c4.214,0,7.64-3.326,7.64-7.428V104.88 c0-0.722-0.116-1.407-0.309-2.062h14.182c-0.193,0.655-0.302,1.34-0.302,2.062v15.692c0,4.102,3.418,7.428,7.632,7.428 c4.222,0,7.648-3.326,7.648-7.428V104.88c0-0.722-0.116-1.407-0.317-2.062h5.823c4.454,0,8.057-3.522,8.057-7.85V40.466H28.917z M81.53,10.716l1.423-2.092l1.423-2.062l3.17-4.636c0.394-0.572,0.232-1.34-0.356-1.716c-0.58-0.384-1.376-0.226-1.755,0.346 l-4.841,7.052L79.141,9.73C74.54,7.992,69.413,7.021,64,7.021c-5.405,0-10.54,0.971-15.141,2.709l-1.446-2.122l-1.431-2.085 l-3.402-4.967c-0.394-0.572-1.183-0.722-1.771-0.346c-0.58,0.376-0.742,1.144-0.356,1.716l3.17,4.636l1.423,2.062l1.431,2.092 c-10.803,4.899-18.11,14.179-18.11,24.798h71.264C99.632,24.895,92.325,15.616,81.53,10.716z M48.728,25.602 c-2.111,0-3.82-1.663-3.82-3.718c0-2.055,1.709-3.71,3.82-3.71s3.82,1.656,3.82,3.71C52.548,23.939,50.839,25.602,48.728,25.602z M79.272,25.602c-2.111,0-3.82-1.663-3.82-3.718c0-2.055,1.709-3.71,3.82-3.71c2.111,0,3.82,1.656,3.82,3.71 C83.092,23.939,81.383,25.602,79.272,25.602z';
+  /** Path from extensions/syn3/assets/apple-fill.svg — bug and suggestion chip, white. */
+  const APPLE =
+    'M11.6734 7.2221C10.7974 7.2221 9.44138 6.2261 8.01338 6.2621C6.12938 6.2861 4.40138 7.35409 3.42938 9.04609C1.47338 12.4421 2.92538 17.4581 4.83338 20.2181C5.76938 21.5621 6.87338 23.0741 8.33738 23.0261C9.74138 22.9661 10.2694 22.1141 11.9734 22.1141C13.6654 22.1141 14.1454 23.0261 15.6334 22.9901C17.1454 22.9661 18.1054 21.6221 19.0294 20.2661C20.0974 18.7061 20.5414 17.1941 20.5654 17.1101C20.5294 17.0981 17.6254 15.9821 17.5894 12.6221C17.5654 9.81409 19.8814 8.4701 19.9894 8.4101C18.6694 6.4781 16.6414 6.2621 15.9334 6.2141C14.0854 6.0701 12.5374 7.2221 11.6734 7.2221ZM14.7934 4.3901C15.5734 3.4541 16.0894 2.1461 15.9454 0.850098C14.8294 0.898098 13.4854 1.5941 12.6814 2.5301C11.9614 3.3581 11.3374 4.6901 11.5054 5.9621C12.7414 6.0581 14.0134 5.3261 14.7934 4.3901Z';
+  mountOsFilter(filterAndroid, 'android');
+  mountOsFilter(filterIos, 'ios');
   /** Path from extensions/syn3/assets/like-fill.svg — thanks flag. */
   const LIKE_FILL =
     'M2 8.99997H5V21H2C1.44772 21 1 20.5523 1 20V9.99997C1 9.44769 1.44772 8.99997 2 8.99997ZM7.29289 7.70708L13.6934 1.30661C13.8693 1.13066 14.1479 1.11087 14.3469 1.26016L15.1995 1.8996C15.6842 2.26312 15.9026 2.88253 15.7531 3.46966L14.5998 7.99997H21C22.1046 7.99997 23 8.8954 23 9.99997V12.1043C23 12.3656 22.9488 12.6243 22.8494 12.8658L19.755 20.3807C19.6007 20.7554 19.2355 21 18.8303 21H8C7.44772 21 7 20.5523 7 20V8.41419C7 8.14897 7.10536 7.89462 7.29289 7.70708Z';
@@ -123,9 +138,13 @@
   let showErrors = true;
   let showIdeas = true;
   let showMessages = true;
+  let showAndroid = true;
+  let showIos = true;
   let draftErrors = true;
   let draftIdeas = true;
   let draftMessages = true;
+  let draftAndroid = true;
+  let draftIos = true;
   let sortOldest = false;
   let admins = [];
   let projects = [];
@@ -279,7 +298,13 @@
   }
 
   function filtersDirty() {
-    return draftErrors !== showErrors || draftIdeas !== showIdeas || draftMessages !== showMessages;
+    return (
+      draftErrors !== showErrors ||
+      draftIdeas !== showIdeas ||
+      draftMessages !== showMessages ||
+      draftAndroid !== showAndroid ||
+      draftIos !== showIos
+    );
   }
 
   function paintFilter(button, on, noun) {
@@ -289,6 +314,8 @@
   }
 
   function paintToneFilters() {
+    paintFilter(filterAndroid, draftAndroid, 'Android');
+    paintFilter(filterIos, draftIos, 'iOS');
     paintFilter(filterErrors, draftErrors, 'ошибки');
     paintFilter(filterIdeas, draftIdeas, 'предложения');
     paintFilter(filterMessages, draftMessages, 'сообщения');
@@ -303,6 +330,8 @@
     showErrors = draftErrors;
     showIdeas = draftIdeas;
     showMessages = draftMessages;
+    showAndroid = draftAndroid;
+    showIos = draftIos;
     paintToneFilters();
     applyReleaseFilter();
     vscode.postMessage({
@@ -310,7 +339,27 @@
       showErrors: showErrors,
       showIdeas: showIdeas,
       showMessages: showMessages,
+      showAndroid: showAndroid,
+      showIos: showIos,
     });
+  }
+
+  // Untagged bugs and suggestions stay only while both OS filters are on.
+  function platformVisible(platform) {
+    if (platform === 'android') {
+      return showAndroid;
+    }
+    if (platform === 'ios') {
+      return showIos;
+    }
+    return showAndroid && showIos;
+  }
+
+  function reportHidden(tone, platform) {
+    if (tone === 'idea' ? !showIdeas : !showErrors) {
+      return true;
+    }
+    return !platformVisible(platform);
   }
 
   function paintSort() {
@@ -325,11 +374,8 @@
         article.hidden = false;
         return;
       }
-      if (article.classList.contains('is-idea')) {
-        article.hidden = !showIdeas;
-        return;
-      }
-      article.hidden = !showErrors;
+      const tone = article.classList.contains('is-idea') ? 'idea' : 'error';
+      article.hidden = reportHidden(tone, article.dataset.platform || '');
     });
     chips.querySelectorAll('.talk').forEach((row) => {
       if (row.closest('.fix-thread')) {
@@ -633,7 +679,93 @@
     return plate;
   }
 
+  function appendReleaseOs(head, release) {
+    const code = release && (release.platform === 1 || release.platform === 2 || release.platform === 3) ? release.platform : 3;
+    const marks = document.createElement('span');
+    marks.className = 'release-os';
+    if (code === 1 || code === 3) {
+      marks.append(platformMark('android'));
+    }
+    if (code === 2 || code === 3) {
+      marks.append(platformMark('ios'));
+    }
+    head.append(marks);
+  }
+
+  function syncOsToggles(android, ios, allowed) {
+    [android, ios].forEach((box) => {
+      if (!box) {
+        return;
+      }
+      box.disabled = !allowed;
+      if (!allowed) {
+        box.checked = true;
+      }
+    });
+  }
+
+  function keepOneOs(android, ios, changed) {
+    if (!android || !ios || !changed) {
+      return;
+    }
+    if (!android.checked && !ios.checked) {
+      changed.checked = true;
+    }
+  }
+
+  function osCode(android, ios) {
+    const androidOn = !!(android && android.checked && !android.disabled);
+    const iosOn = !!(ios && ios.checked && !ios.disabled);
+    if (androidOn && iosOn) {
+      return 3;
+    }
+    if (androidOn) {
+      return 1;
+    }
+    if (iosOn) {
+      return 2;
+    }
+    return 0;
+  }
+
+  function mountOsFilter(button, kind) {
+    if (!button) {
+      return;
+    }
+    const element = svg(kind === 'android' ? '0 0 128 128' : '0 0 24 24', '14', '14');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', kind === 'android' ? ANDROID : APPLE);
+    path.setAttribute('fill', 'currentColor');
+    if (kind === 'android') {
+      path.setAttribute('fill-rule', 'evenodd');
+      path.setAttribute('clip-rule', 'evenodd');
+    }
+    element.append(path);
+    button.append(element);
+  }
+
+  function platformMark(kind) {
+    const mark = document.createElement('span');
+    mark.className = 'pill-os is-' + kind;
+    mark.title = kind === 'android' ? 'Android' : 'iOS';
+    const element = svg(kind === 'android' ? '0 0 128 128' : '0 0 24 24', '16', '16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', kind === 'android' ? ANDROID : APPLE);
+    path.setAttribute('fill', 'currentColor');
+    if (kind === 'android') {
+      path.setAttribute('fill-rule', 'evenodd');
+      path.setAttribute('clip-rule', 'evenodd');
+    }
+    element.append(path);
+    mark.append(element);
+    return mark;
+  }
+
   function appendPillText(pill, chip) {
+    const platform = chip.platform === 'android' || chip.platform === 'ios' ? chip.platform : '';
+    if (platform) {
+      pill.append(platformMark(platform));
+    }
     const recordId = String(chip.recordId || '').trim();
     if (recordId) {
       const badge = document.createElement('span');
@@ -986,6 +1118,7 @@
     KIND_ORDER.filter((tone) => categories.includes(tone)).forEach((tone) => {
       head.append(avatarNode('', tone));
     });
+    appendReleaseOs(head, release);
     const label = document.createElement('span');
     label.className = 'release-title';
     label.textContent = release.n >= 1 ? `Релизный фикс №${release.n}` : 'Релизный фикс';
@@ -1191,11 +1324,12 @@
     article.className = 'report is-' + (chip.tone === 'idea' ? 'idea' : 'error');
     article.dataset.id = chip.id;
     article.dataset.tone = chip.tone === 'idea' ? 'idea' : 'error';
+    article.dataset.platform = chip.platform === 'android' || chip.platform === 'ios' ? chip.platform : '';
     const day = dayKey(chip.timestamp);
     if (day) {
       article.dataset.day = day;
     }
-    article.hidden = chip.tone === 'idea' ? !showIdeas : !showErrors;
+    article.hidden = reportHidden(article.dataset.tone, article.dataset.platform);
     article.dataset.profileId = String(chip.profileId || '').trim();
     article.dataset.profileName = String(chip.profileName || '').trim();
     article.dataset.profileAlias = String(chip.profileAlias || '').trim();
@@ -2046,6 +2180,7 @@
         talkThanks.checked = true;
       }
     }
+    syncOsToggles(talkAndroid, talkIos, allowed);
     paintReleaseName();
     paintThanks();
   }
@@ -2119,6 +2254,9 @@
       }
       dialog = quote;
     }
+    if (releaseOn && osCode(talkAndroid, talkIos) === 0) {
+      return;
+    }
     talkBusy = true;
     syncTalk();
     vscode.postMessage({
@@ -2129,6 +2267,7 @@
       publish: !!(talkPublish && talkPublish.checked && !talkPublish.disabled),
       release: !!(talkRelease && talkRelease.checked && !talkRelease.disabled),
       thanks: !!(talkThanks && talkThanks.checked && !talkThanks.disabled),
+      platform: osCode(talkAndroid, talkIos),
       dialog: dialog,
     });
   }
@@ -2415,6 +2554,7 @@
         return {
           ...chip,
           recordId: typeof chip.recordId === 'string' ? chip.recordId : '',
+          platform: chip.platform === 'android' || chip.platform === 'ios' ? chip.platform : '',
           profileName: typeof chip.profileName === 'string' ? chip.profileName : '',
           profileId: typeof chip.profileId === 'string' ? chip.profileId : '',
           profileUrl: typeof chip.profileUrl === 'string' ? chip.profileUrl : '',
@@ -2450,6 +2590,7 @@
       enabled: flagOf(value.enabled),
       release: flagOf(value.release),
       thanks: flagOf(value.thanks),
+      platform: releasePlatform(value.platform),
       categories,
       reports,
       webhook: value.webhook === true,
@@ -2458,6 +2599,11 @@
 
   function flagOf(value) {
     return value === true ? true : value === false ? false : null;
+  }
+
+  function releasePlatform(value) {
+    const code = typeof value === 'number' ? value : typeof value === 'string' && /^[123]$/.test(value) ? Number(value) : 0;
+    return code === 1 || code === 2 || code === 3 ? code : 3;
   }
 
   function takeReplies(raw) {
@@ -2935,7 +3081,7 @@
     document.getElementById('project-edit-backdrop')?.remove();
   }
 
-  function showProjectEditError(text) {
+  function showProjectEditError(text, fields) {
     const panel = document.getElementById('project-edit-panel');
     if (!(panel instanceof HTMLElement)) {
       return;
@@ -2951,6 +3097,14 @@
       error.hidden = !text;
       error.textContent = text || '';
     }
+    const marked = new Set(
+      (Array.isArray(fields) ? fields : []).filter((name) => typeof name === 'string'),
+    );
+    panel.querySelectorAll('.bf-project-field input').forEach((input) => {
+      if (input instanceof HTMLInputElement) {
+        markProjectField(input, marked.has(input.dataset.field || ''));
+      }
+    });
   }
 
   function markProjectField(input, invalid) {
@@ -2967,8 +3121,9 @@
     closeProfileEdit();
     closeProjectEdit();
     closeProjectRights();
+    const creating = message.creating === true;
     const id = typeof message.id === 'number' ? message.id : 0;
-    if (!id) {
+    if (!creating && !id) {
       return;
     }
     const backdrop = document.createElement('div');
@@ -2981,7 +3136,7 @@
     heading.textContent = 'Проект';
     panel.append(heading);
 
-    function field(labelText, value, password) {
+    function field(labelText, value, password, fieldName) {
       const label = document.createElement('label');
       label.className = 'bf-project-field';
       label.append(document.createTextNode(labelText));
@@ -2989,6 +3144,7 @@
       input.type = password ? 'password' : 'text';
       input.spellcheck = false;
       input.autocomplete = password ? 'new-password' : 'off';
+      input.dataset.field = fieldName;
       input.value = typeof value === 'string' ? value : '';
       label.append(input);
       panel.append(label);
@@ -2996,19 +3152,19 @@
       return input;
     }
 
-    const nameInput = field('Название проекта', message.title, false);
-    const bugsInput = field('ID канала Баги', message.idChannel, false);
-    const fixInput = field('ID канала Релизный фикс', message.idChannelFix, false);
+    const nameInput = field('Название проекта', message.title, false, 'title');
+    const bugsInput = field('ID канала Баги', message.idChannel, false, 'bugs');
+    const fixInput = field('ID канала Релизный фикс', message.idChannelFix, false, 'fix');
     bugsInput.inputMode = 'numeric';
     fixInput.inputMode = 'numeric';
-    const tokenInput = field('Токен бота', message.token, true);
+    const tokenInput = field('Токен бота', message.token, true, 'token');
 
     const error = document.createElement('p');
     error.className = 'error bf-project-error';
     error.hidden = true;
     panel.append(error);
 
-    if (message.canEditRights === true) {
+    if (!creating && message.canEditRights === true) {
       const rights = document.createElement('button');
       rights.type = 'button';
       rights.className = 'bf-rights-open';
@@ -3027,7 +3183,7 @@
     const save = document.createElement('button');
     save.type = 'submit';
     save.className = 'bf-project-save';
-    save.textContent = 'Сохранить';
+    save.textContent = creating ? 'Создать' : 'Сохранить';
     panel.append(save);
 
     function fail(input, text) {
@@ -3072,14 +3228,24 @@
       projectEditBusy = true;
       panel.classList.add('is-busy');
       save.disabled = true;
-      vscode.postMessage({
-        type: 'saveProject',
-        id: id,
-        title: name,
-        idChannel: bugs,
-        idChannelFix: fix,
-        token: token,
-      });
+      vscode.postMessage(
+        creating
+          ? {
+              type: 'createProject',
+              title: name,
+              idChannel: bugs,
+              idChannelFix: fix,
+              token: token,
+            }
+          : {
+              type: 'saveProject',
+              id: id,
+              title: name,
+              idChannel: bugs,
+              idChannelFix: fix,
+              token: token,
+            },
+      );
     });
 
     let pressed = false;
@@ -3515,6 +3681,9 @@
       ),
     );
     canWriteMessage = message.canWriteMessage === true;
+    if (projectCreate instanceof HTMLButtonElement) {
+      projectCreate.disabled = message.canCreateProject !== true;
+    }
     canWriteFix = message.canWriteFix === true;
     activeProfileId = typeof message.activeProfileId === 'number' ? message.activeProfileId : null;
     activeProjectId = typeof message.activeProjectId === 'number' ? message.activeProjectId : null;
@@ -3539,17 +3708,31 @@
     const nextErrors = message.showErrors !== false;
     const nextIdeas = message.showIdeas !== false;
     const nextMessages = message.showMessages !== false;
+    const nextAndroid = message.showAndroid !== false;
+    const nextIos = message.showIos !== false;
     const appliedChanged =
-      nextErrors !== showErrors || nextIdeas !== showIdeas || nextMessages !== showMessages;
+      nextErrors !== showErrors ||
+      nextIdeas !== showIdeas ||
+      nextMessages !== showMessages ||
+      nextAndroid !== showAndroid ||
+      nextIos !== showIos;
     const draftClean =
-      draftErrors === showErrors && draftIdeas === showIdeas && draftMessages === showMessages;
+      draftErrors === showErrors &&
+      draftIdeas === showIdeas &&
+      draftMessages === showMessages &&
+      draftAndroid === showAndroid &&
+      draftIos === showIos;
     showErrors = nextErrors;
     showIdeas = nextIdeas;
     showMessages = nextMessages;
+    showAndroid = nextAndroid;
+    showIos = nextIos;
     if (appliedChanged || draftClean) {
       draftErrors = showErrors;
       draftIdeas = showIdeas;
       draftMessages = showMessages;
+      draftAndroid = showAndroid;
+      draftIos = showIos;
     }
     applyFonts(message.fonts);
     renderProfiles();
@@ -3688,6 +3871,15 @@
     }
   });
 
+  projectCreate?.addEventListener('click', (event) => {
+    event.stopPropagation();
+    if (!(projectCreate instanceof HTMLButtonElement) || projectCreate.disabled) {
+      return;
+    }
+    closeMenus();
+    vscode.postMessage({ type: 'openProjectCreate' });
+  });
+
   projectButton.addEventListener('click', (event) => {
     event.stopPropagation();
     const willOpen = projectMenu.hidden;
@@ -3788,6 +3980,16 @@
     { passive: false },
   );
 
+  filterAndroid.addEventListener('click', () => {
+    draftAndroid = !draftAndroid;
+    paintToneFilters();
+  });
+
+  filterIos.addEventListener('click', () => {
+    draftIos = !draftIos;
+    paintToneFilters();
+  });
+
   filterErrors.addEventListener('click', () => {
     draftErrors = !draftErrors;
     paintToneFilters();
@@ -3886,6 +4088,12 @@
   talkFix?.addEventListener('change', () => {
     syncDialogAvailability();
   });
+  talkAndroid?.addEventListener('change', () => {
+    keepOneOs(talkAndroid, talkIos, talkAndroid);
+  });
+  talkIos?.addEventListener('change', () => {
+    keepOneOs(talkAndroid, talkIos, talkIos);
+  });
   talkThanks?.addEventListener('change', () => {
     paintThanks();
   });
@@ -3914,6 +4122,12 @@
     const id = fixMenu ? fixMenu.dataset.id || '' : '';
     closeFixMenu();
     openFixEdit(id);
+  });
+  fixAndroid?.addEventListener('change', () => {
+    keepOneOs(fixAndroid, fixIos, fixAndroid);
+  });
+  fixIos?.addEventListener('change', () => {
+    keepOneOs(fixAndroid, fixIos, fixIos);
   });
   fixDialogToggle?.addEventListener('change', () => {
     const on = fixDialogToggle.checked;
@@ -4048,6 +4262,13 @@
     if (fixDialogField) {
       fixDialogField.hidden = !on;
     }
+    const code = release.platform === 1 || release.platform === 2 || release.platform === 3 ? release.platform : 3;
+    if (fixAndroid) {
+      fixAndroid.checked = code !== 2;
+    }
+    if (fixIos) {
+      fixIos.checked = code !== 1;
+    }
     fixEditForm.hidden = false;
     syncFixEdit();
     resizeFix();
@@ -4073,6 +4294,12 @@
     }
     if (fixDialogToggle) {
       fixDialogToggle.checked = false;
+    }
+    if (fixAndroid) {
+      fixAndroid.checked = true;
+    }
+    if (fixIos) {
+      fixIos.checked = true;
     }
     if (fixDialogField) {
       fixDialogField.hidden = true;
@@ -4144,6 +4371,10 @@
       }
       dialog = quote;
     }
+    const platform = osCode(fixAndroid, fixIos);
+    if (platform === 0) {
+      return;
+    }
     fixEditBusy = true;
     syncFixEdit();
     vscode.postMessage({
@@ -4152,6 +4383,7 @@
       fixId: release.fixId,
       text: text,
       dialog: dialog,
+      platform: platform,
       webhook: release.webhook === true,
     });
   }
@@ -4260,7 +4492,10 @@
       return;
     }
     if (message.type === 'projectEditError') {
-      showProjectEditError(typeof message.message === 'string' ? message.message : '');
+      showProjectEditError(
+        typeof message.message === 'string' ? message.message : '',
+        message.fields,
+      );
       return;
     }
     if (message.type === 'projectRights') {

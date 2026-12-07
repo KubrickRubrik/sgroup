@@ -30,6 +30,8 @@ export interface ReleaseFix {
   release: boolean | null;
   /** Thanks flag from the embed field `thanks`. Null when the field is absent. */
   thanks: boolean | null;
+  /** 1 Android, 2 iOS, 3 both. Missing embed field reads as 3. */
+  platform: 1 | 2 | 3;
 }
 
 export interface DiscordEmbed {
@@ -42,6 +44,8 @@ export interface Chip {
   title: string;
   recordId: string;
   screen: string;
+  /** `android` or `ios` from the first line of the embed field `Приложение`. Empty when that line is absent. */
+  platform: '' | 'android' | 'ios';
   profileName: string;
   profileId: string;
   profileUrl: string;
@@ -175,6 +179,7 @@ export function releaseEmbed(input: {
   enabled: boolean;
   release: boolean;
   thanks: boolean;
+  platform: 1 | 2 | 3;
 }): DiscordEmbed {
   const fields: DiscordEmbed['fields'] = [
     { name: 'Owner', value: JSON.stringify({ id: input.ownerId, nickname: input.ownerName }) },
@@ -196,6 +201,7 @@ export function releaseEmbed(input: {
     { name: 'enabled', value: JSON.stringify(input.enabled) },
     { name: 'release', value: JSON.stringify(input.release) },
     { name: 'thanks', value: JSON.stringify(input.thanks) },
+    { name: 'platform', value: JSON.stringify(input.platform) },
   ];
   if (input.dialog) {
     fields.push({ name: 'dialog', value: input.dialog });
@@ -1377,6 +1383,7 @@ export async function patchReleaseText(
   messageId: string,
   content: string,
   dialog: string | null,
+  platform: 1 | 2 | 3,
   known: DiscordHook | undefined,
   webhook: boolean,
 ): Promise<boolean> {
@@ -1389,7 +1396,7 @@ export async function patchReleaseText(
     'GET',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
   );
-  const embeds = body ? embedsWithDialog(body.embeds, dialog) : undefined;
+  const embeds = body ? embedsWithDialog(body.embeds, dialog, platform) : undefined;
   if (!embeds) {
     return false;
   }
@@ -1477,6 +1484,7 @@ async function patchWebhookMessage(
 function embedsWithDialog(
   value: unknown,
   dialog: string | null,
+  platform: 1 | 2 | 3,
 ): { title?: string; fields: { name: string; value: string }[] }[] | undefined {
   if (!Array.isArray(value) || value.length === 0) {
     return undefined;
@@ -1488,7 +1496,7 @@ function embedsWithDialog(
       return undefined;
     }
     const row = item as { title?: unknown; fields?: unknown };
-    const fields = index === 0 ? fieldsWithDialog(row.fields, dialog) : plainFields(row.fields);
+    const fields = index === 0 ? fieldsWithPlatform(fieldsWithDialog(row.fields, dialog), platform) : plainFields(row.fields);
     if (!fields) {
       return undefined;
     }
@@ -1515,6 +1523,19 @@ function fieldsWithDialog(
   if (text) {
     next.push({ name: 'dialog', value: text });
   }
+  return next;
+}
+
+function fieldsWithPlatform(
+  parsed: { name: string; value: string }[] | undefined,
+  platform: 1 | 2 | 3,
+): { name: string; value: string }[] | undefined {
+  if (!parsed) {
+    return undefined;
+  }
+  const want = normFieldName('platform');
+  const next = parsed.filter((field) => normFieldName(field.name) !== want);
+  next.push({ name: 'platform', value: JSON.stringify(platform) });
   return next;
 }
 
@@ -1775,6 +1796,7 @@ function talkChip(id: string, face: DiscordFace, text: string, timestamp: string
     title: '',
     recordId: '',
     screen: '',
+    platform: '',
     profileName: '',
     profileId: '',
     profileUrl: '',
@@ -1913,6 +1935,7 @@ function asChip(value: unknown): Chip | undefined {
       title,
       recordId: recordIdOf(embed?.fields),
       screen: fieldValue(embed?.fields, 'Экран'),
+      platform: platformOf(embed),
       profileName: profile.name,
       profileId: profile.id,
       profileUrl: profile.url,
@@ -1938,6 +1961,7 @@ function asChip(value: unknown): Chip | undefined {
     title: '',
     recordId: '',
     screen: '',
+    platform: '',
     profileName: profile.name,
     profileId: profile.id,
     profileUrl: profile.url,
@@ -1974,6 +1998,7 @@ function releaseChip(row: {
     title: RELEASE_TITLE,
     recordId: '',
     screen: '',
+    platform: '',
     profileName: '',
     profileId: '',
     profileUrl: '',
@@ -1998,6 +2023,7 @@ function releaseChip(row: {
       enabled: enabledOf(parsedField(fields, 'enabled')),
       release: enabledOf(parsedField(fields, 'release')),
       thanks: enabledOf(parsedField(fields, 'thanks')),
+      platform: fixPlatformOf(parsedField(fields, 'platform')),
     },
   };
 }
@@ -2066,6 +2092,14 @@ function releaseNumberOf(value: unknown): number {
 
 function enabledOf(value: unknown): boolean | null {
   return value === true || value === false ? value : null;
+}
+
+function fixPlatformOf(value: unknown): 1 | 2 | 3 {
+  const parsed = typeof value === 'number' ? value : typeof value === 'string' && /^[123]$/.test(value) ? Number(value) : 0;
+  if (parsed === 1 || parsed === 2 || parsed === 3) {
+    return parsed;
+  }
+  return 3;
 }
 
 function messageId(value: unknown): string {
@@ -2162,6 +2196,33 @@ function textOf(value: unknown): string {
 
 function fieldValue(fields: unknown, name: string): string {
   return fieldByNames(fields, [name]);
+}
+
+function platformOf(
+  embed: { description?: unknown; fields?: unknown } | undefined,
+): '' | 'android' | 'ios' {
+  const app = filledField(embed?.fields, ['Приложение']);
+  const fromApp = platformKind((app.split('\n')[0] ?? '').trim());
+  if (fromApp) {
+    return fromApp;
+  }
+  const head = textOf(embed?.description).split('>>>')[0] ?? '';
+  const raw =
+    filledField(embed?.fields, ['Платформа', 'Platform', 'OS']) ||
+    labeledValue(head, 'платформа') ||
+    labeledValue(head, 'platform');
+  return platformKind(raw);
+}
+
+function platformKind(value: string): '' | 'android' | 'ios' {
+  const text = value.trim().replace(/[*_`]/g, '').trim().toLowerCase();
+  if (text === 'android') {
+    return 'android';
+  }
+  if (text === 'ios') {
+    return 'ios';
+  }
+  return '';
 }
 
 function recordIdOf(fields: unknown): string {
