@@ -43,6 +43,8 @@ export interface StoredSession {
   /** Legacy publishable key. Empty once it has been moved into SecretStorage. */
   key: string;
   activeProjectId: number | null;
+  /** Title of the project the last session would open. Empty when none is saved. */
+  projectTitle: string;
   profiles: Record<string, ProfilePrefs>;
   hooks: Record<string, DiscordHook>;
 }
@@ -145,6 +147,7 @@ export async function readConfig(folder: vscode.Uri): Promise<StoredSession | un
     return {
       key,
       activeProjectId: asInt(row.activeProjectId),
+      projectTitle: readActiveProjectTitle(row),
       profiles: readProfiles(row.profiles),
       hooks: readHooks(row.hooks),
     };
@@ -184,6 +187,39 @@ export async function dropStoredKey(folder: vscode.Uri): Promise<void> {
   } catch {
     // The file is absent or unreadable. Nothing to strip.
   }
+}
+
+/** Title the restored session would show. Same project choice as pickProject. */
+function readActiveProjectTitle(row: Record<string, unknown>): string {
+  const projects = Array.isArray(row.projects) ? row.projects : [];
+  const titled: { id: number; title: string }[] = [];
+  for (const item of projects) {
+    const project = asRecord(item);
+    if (!project) {
+      continue;
+    }
+    const id = asInt(project.id);
+    const title = typeof project.title === 'string' ? project.title.trim() : '';
+    if (id === null || !title) {
+      continue;
+    }
+    titled.push({ id, title });
+  }
+  if (titled.length === 0) {
+    return '';
+  }
+  const admin = asRecord(row.admin);
+  const profileId = admin ? asInt(admin.id_profile) : null;
+  const profiles = asRecord(row.profiles);
+  const profile = profileId !== null && profiles ? asRecord(profiles[String(profileId)]) : undefined;
+  const active = profile ? asInt(profile.activeProjectId) : asInt(row.activeProjectId);
+  if (active !== null) {
+    const saved = titled.find((project) => project.id === active);
+    if (saved) {
+      return saved.title;
+    }
+  }
+  return titled.reduce((best, project) => (project.id < best.id ? project : best)).title;
 }
 
 function readProfiles(value: unknown): Record<string, ProfilePrefs> {

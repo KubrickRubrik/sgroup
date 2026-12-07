@@ -17,7 +17,9 @@ begin
     'beta_feedback_rules',
     'beta_feedback_project',
     'beta_feedback_fixes',
-    'beta_feedback_fixes_links'
+    'beta_feedback_fixes_links',
+    'beta_feedback_fixes_prod',
+    'beta_feedback_fixes_links_prod'
   ]
   loop
     if exists (

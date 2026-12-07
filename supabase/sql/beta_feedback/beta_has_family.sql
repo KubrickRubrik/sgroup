@@ -1,6 +1,7 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Служебная функция схемы private. Клиент её не вызывает.
 -- Истина, если хеш принадлежит одному активному админу и у его профиля на проекте есть эта family.
+-- level 0 права не даёт.
 create or replace function private.beta_has_family(p_key text, p_id_project bigint, p_family text)
 returns boolean
 language plpgsql
@@ -25,6 +26,7 @@ begin
     where id_profile = v_profile
       and id_project = p_id_project
       and lower(btrim(family)) = v_family
+      and level is distinct from 0
   );
 end;
 $$;

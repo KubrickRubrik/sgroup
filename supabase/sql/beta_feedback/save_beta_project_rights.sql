@@ -1,12 +1,14 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
--- Нужен manage_project level 1 или 2. Такой хеш переписывает права связанных профилей.
+-- Нужен manage_project level 1 или 2. Такой хеш пишет права любого профиля из beta_feedback_admin.
 -- Свой manage_project (наличие и level) не меняется. id_profile вызывающего берётся из хеша.
--- p_id — beta_feedback_project.id. p_profiles — снимок уже связанных профилей.
--- Профиль из снимка без строки на проекте отвергает всю транзакцию.
--- Связанный профиль, которого нет в снимке, не трогается.
--- Пустой список прав оставляет одну строку family = user, level 1.
--- Непустой список удаляет user и пишет только отмеченные family с level 1, 2 или 3.
+-- p_id — beta_feedback_project.id. p_profiles — снимок профилей из списка.
+-- Профиль не из beta_feedback_admin отвергает всю транзакцию.
+-- Профиль, которого нет в снимке, не трогается.
+-- Отмеченная family сразу пишется с level 1, 2 или 3: новая строка или смена level у той же family.
+-- Снятая family, которая уже была на проекте, остаётся с тем же именем и получает level 0.
+-- level 0 значит, что эта роль не действует. Новую строку с level 0 функция не создаёт.
+-- family = user не пишется.
 create or replace function public.save_beta_project_rights(
   p_key text,
   p_id bigint,
@@ -74,9 +76,8 @@ begin
     v_seen := array_append(v_seen, v_profile);
     if not exists (
       select 1
-      from private.beta_feedback_rules
+      from private.beta_feedback_admin
       where id_profile = v_profile
-        and id_project = v_project
     ) then
       raise exception 'bad payload' using errcode = '22023';
     end if;
@@ -113,27 +114,42 @@ begin
   loop
     v_profile := (v_item->>'id_profile')::bigint;
     v_rights := v_item->'rights';
-    delete from private.beta_feedback_rules
+    if jsonb_array_length(v_rights) = 0
+      and not exists (
+        select 1
+        from private.beta_feedback_rules
+        where id_profile = v_profile
+          and id_project = v_project
+          and lower(btrim(family)) in ('manage_project', 'read_project', 'write_message', 'write_fix')
+      )
+    then
+      continue;
+    end if;
+    for v_right in
+      select g.value
+      from jsonb_array_elements(v_rights) as g(value)
+    loop
+      v_family := lower(btrim(v_right->>'family'));
+      update private.beta_feedback_rules
+      set level = (v_right->>'level')::bigint
+      where id_profile = v_profile
+        and id_project = v_project
+        and lower(btrim(family)) = v_family;
+      if not found then
+        insert into private.beta_feedback_rules (id_profile, family, level, id_project)
+        values (v_profile, v_family, (v_right->>'level')::bigint, v_project);
+      end if;
+    end loop;
+    update private.beta_feedback_rules
+    set level = 0
     where id_profile = v_profile
       and id_project = v_project
-      and lower(btrim(family)) in ('manage_project', 'read_project', 'write_message', 'write_fix', 'user');
-    if jsonb_array_length(v_rights) = 0 then
-      insert into private.beta_feedback_rules (id_profile, family, level, id_project)
-      values (v_profile, 'user', 1, v_project);
-    else
-      for v_right in
-        select g.value
+      and lower(btrim(family)) in ('manage_project', 'read_project', 'write_message', 'write_fix')
+      and not exists (
+        select 1
         from jsonb_array_elements(v_rights) as g(value)
-      loop
-        insert into private.beta_feedback_rules (id_profile, family, level, id_project)
-        values (
-          v_profile,
-          lower(btrim(v_right->>'family')),
-          (v_right->>'level')::bigint,
-          v_project
-        );
-      end loop;
-    end if;
+        where lower(btrim(g.value->>'family')) = lower(btrim(family))
+      );
   end loop;
 end;
 $$;

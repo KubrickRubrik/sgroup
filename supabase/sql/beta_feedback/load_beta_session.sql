@@ -2,6 +2,8 @@
 -- Вызов с publishable-ключом (роль anon). Запись пускает только хеш админа внутри функции.
 -- Вход: хеш совпал с одной активной строкой — админ, его роли и проекты с read_project.
 -- У роли в ответе есть level. Колонка key в ответ не входит. Каналы Discord отдаются текстом.
+-- У видимого проекта есть is_prod. slots говорит, заняты ли стороны true и false во всей таблице.
+-- Название, каналы и токен проекта без read_project в ответ не входят.
 create or replace function public.load_beta_session(p_key text)
 returns jsonb
 language plpgsql
@@ -60,6 +62,7 @@ begin
       ))
       from private.beta_feedback_rules r
       where r.id_profile = v_id_profile
+        and r.level is distinct from 0
     ), '[]'::jsonb),
     'projects', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -68,7 +71,8 @@ begin
         'title', p.title,
         'id_channel', p.id_channel::text,
         'id_channel_fix', coalesce(p.id_channel_fix::text, ''),
-        'token', p.token
+        'token', p.token,
+        'is_prod', p.is_prod
       ))
       from private.beta_feedback_project p
       where p.id_project in (
@@ -76,8 +80,21 @@ begin
         from private.beta_feedback_rules r
         where r.id_profile = v_id_profile
           and lower(btrim(r.family)) = 'read_project'
+          and r.level is distinct from 0
       )
-    ), '[]'::jsonb)
+    ), '[]'::jsonb),
+    'slots', jsonb_build_object(
+      'prod', exists (
+        select 1
+        from private.beta_feedback_project
+        where is_prod
+      ),
+      'test', exists (
+        select 1
+        from private.beta_feedback_project
+        where not is_prod
+      )
+    )
   );
 end;
 $$;

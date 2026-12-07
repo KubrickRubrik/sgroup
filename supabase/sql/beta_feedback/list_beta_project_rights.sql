@@ -1,9 +1,10 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Вызов с publishable-ключом (роль anon). Список пускает только хеш админа внутри функции.
 -- Нужен manage_project level 1 или 2 на этом проекте.
--- Такой хеш читает ники и права всех связанных профилей. key и token в ответ не входят.
--- p_id — beta_feedback_project.id. Связь — любая строка beta_feedback_rules на id_project.
--- family = user в массив прав не входит: пустой массив значит, что права сняты.
+-- Такой хеш читает ники и права всех профилей beta_feedback_admin, в том числе без строки
+-- beta_feedback_rules на этом проекте. key и token в ответ не входят.
+-- p_id — beta_feedback_project.id.
+-- family = user и level 0 в массив прав не входят: пустой массив значит, что прав нет.
 create or replace function public.list_beta_project_rights(p_key text, p_id bigint)
 returns jsonb
 language plpgsql
@@ -56,12 +57,6 @@ begin
         ), '[]'::jsonb)
       ) as item
       from private.beta_feedback_admin a
-      where exists (
-        select 1
-        from private.beta_feedback_rules linked
-        where linked.id_profile = a.id_profile
-          and linked.id_project = v_project
-      )
     ) listed
   ), '[]'::jsonb);
 end;

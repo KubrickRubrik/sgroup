@@ -1,5 +1,6 @@
 -- Запускать этот файл целиком в SQL Editor.
 -- Служебная функция схемы private. Клиент её не вызывает.
+-- Строка family = user и любая строка с level 0 связь не дают.
 create or replace function private.beta_admin_linked(p_key text, p_id_project bigint)
 returns bigint
 language plpgsql
@@ -30,6 +31,8 @@ begin
     from private.beta_feedback_rules
     where id_profile = v_profile
       and id_project = p_id_project
+      and level is distinct from 0
+      and lower(btrim(family)) in ('manage_project', 'read_project', 'write_message', 'write_fix')
   ) then
     return null;
   end if;

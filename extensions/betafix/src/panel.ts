@@ -90,6 +90,7 @@ const PROJECT_CHANNEL = 'Нужен id канала Discord.';
 const PROJECT_CHANNELS = 'Нужны два разных канала.';
 const PROJECT_TITLE_TAKEN = 'Такое название уже есть';
 const PROJECT_CHANNEL_TAKEN = 'Канал уже занят';
+const PROJECT_SLOT_TAKEN = 'Эта сторона уже занята';
 const PROJECT_DISCORD = 'Discord не принял токен или канал.';
 const PROJECT_SAVE_FAILED = 'Не удалось сохранить.';
 const RIGHTS_LOAD_FAILED = 'Не удалось загрузить права.';
@@ -132,6 +133,8 @@ interface ShellMessage {
   activeProjectId: number | null;
   canManageProjectIds: number[];
   canCreateProject: boolean;
+  slotProd: boolean;
+  slotTest: boolean;
   canWriteMessage: boolean;
   canWriteFix: boolean;
   fonts: FontView;
@@ -174,6 +177,8 @@ type ViewMessage =
       idChannelFix: string;
       token: string;
       canEditRights: boolean;
+      testEnv: boolean;
+      testEnvLocked: boolean;
     }
   | { type: 'projectEditSaved' }
   | { type: 'projectEditError'; message: string; fields?: string[] }
@@ -181,7 +186,7 @@ type ViewMessage =
       type: 'projectRights';
       id: number;
       selfId: number;
-      profiles: { idProfile: number; nickname: string; rights: { family: string; level: number }[] }[];
+      profiles: { idProfile: number; nickname: string; rights: { family: string; level: number }[]; listed: boolean }[];
     }
   | { type: 'projectRightsSaved' }
   | { type: 'projectRightsError'; message: string }
@@ -327,6 +332,7 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (saved && /^[a-f0-9]{64}$/.test(seal)) {
+      this.applyTabTitle(stored?.projectTitle ?? '');
       await this.resume(saved, seal);
       return;
     }
@@ -415,6 +421,7 @@ class BetaSession implements vscode.Disposable {
         typeof row.idChannel === 'string' ? row.idChannel : '',
         typeof row.idChannelFix === 'string' ? row.idChannelFix : '',
         typeof row.token === 'string' ? row.token : '',
+        row.testEnv === true,
       );
       return;
     }
@@ -604,6 +611,7 @@ class BetaSession implements vscode.Disposable {
           await this.forgetSeal();
         }
         if (!this.disposed) {
+          this.applyTabTitle('');
           this.post({
             type: 'auth',
             key: publishable,
@@ -634,6 +642,7 @@ class BetaSession implements vscode.Disposable {
     this.rememberedKey = publishable;
     this.session = session;
     this.prefs = prefsFor(this.profiles, session.admin.id_profile, legacy);
+    this.syncTabTitle();
     await this.refreshAdmins();
     await this.reloadChannel();
   }
@@ -674,6 +683,7 @@ class BetaSession implements vscode.Disposable {
       // The next launch finds no hash.
     }
     await deleteConfig(this.folder);
+    this.syncTabTitle();
     if (!this.disposed) {
       this.post({ type: 'auth', key: '' });
     }
@@ -977,14 +987,43 @@ class BetaSession implements vscode.Disposable {
       idChannelFix: project.id_channel_fix,
       token: project.token,
       canEditRights: mayEditProjectRights(session.rules, project.id_project),
+      testEnv: project.isProd !== true,
+      testEnvLocked: true,
     });
+  }
+
+  private canOpenCreate(): boolean {
+    const session = this.session;
+    if (!session) {
+      return false;
+    }
+    const { prod, test } = session.slots;
+    if (prod && test) {
+      return false;
+    }
+    if (!prod && !test) {
+      return true;
+    }
+    return mayCreateProject(session.rules);
+  }
+
+  private createToggle(): { testEnv: boolean; testEnvLocked: boolean } {
+    const slots = this.session?.slots;
+    if (slots?.prod && !slots.test) {
+      return { testEnv: true, testEnvLocked: true };
+    }
+    if (slots?.test && !slots.prod) {
+      return { testEnv: false, testEnvLocked: true };
+    }
+    return { testEnv: true, testEnvLocked: false };
   }
 
   private openProjectCreate(): void {
     const session = this.session;
-    if (!session || !mayCreateProject(session.rules)) {
+    if (!session || !this.canOpenCreate()) {
       return;
     }
+    const toggle = this.createToggle();
     this.post({
       type: 'projectEdit',
       creating: true,
@@ -994,6 +1033,8 @@ class BetaSession implements vscode.Disposable {
       idChannelFix: '',
       token: '',
       canEditRights: false,
+      testEnv: toggle.testEnv,
+      testEnvLocked: toggle.testEnvLocked,
     });
   }
 
@@ -1014,15 +1055,42 @@ class BetaSession implements vscode.Disposable {
       });
       return;
     }
+    await this.refreshAdmins();
+    if (this.disposed) {
+      return;
+    }
+    const byProfile = new Map<
+      number,
+      { idProfile: number; nickname: string; rights: { family: string; level: number }[]; listed: boolean }
+    >();
+    for (const profile of listed.profiles) {
+      byProfile.set(profile.id_profile, {
+        idProfile: profile.id_profile,
+        nickname: profile.nickname,
+        rights: profile.rights,
+        listed: true,
+      });
+    }
+    for (const admin of this.admins) {
+      const row = byProfile.get(admin.id_profile);
+      if (row) {
+        if (!row.nickname) {
+          row.nickname = admin.nickname;
+        }
+        continue;
+      }
+      byProfile.set(admin.id_profile, {
+        idProfile: admin.id_profile,
+        nickname: admin.nickname,
+        rights: [],
+        listed: false,
+      });
+    }
     this.post({
       type: 'projectRights',
       id,
       selfId: session.admin.id_profile,
-      profiles: listed.profiles.map((profile) => ({
-        idProfile: profile.id_profile,
-        nickname: profile.nickname,
-        rights: profile.rights,
-      })),
+      profiles: [...byProfile.values()],
     });
   }
 
@@ -1139,10 +1207,21 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
-  private async createProject(title: string, channel: string, fix: string, token: string): Promise<void> {
+  private async createProject(
+    title: string,
+    channel: string,
+    fix: string,
+    token: string,
+    testEnv: boolean,
+  ): Promise<void> {
     const session = this.session;
-    if (!session || !mayCreateProject(session.rules) || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+    if (!session || !this.canOpenCreate() || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
       this.post({ type: 'projectEditError', message: HASH_REJECTED });
+      return;
+    }
+    const toggle = this.createToggle();
+    if ((toggle.testEnvLocked && testEnv !== toggle.testEnv) || (testEnv && session.slots.test) || (!testEnv && session.slots.prod)) {
+      this.post({ type: 'projectEditError', message: PROJECT_SLOT_TAKEN });
       return;
     }
     const nextTitle = title.trim();
@@ -1161,7 +1240,7 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
-    if (!this.session || !mayCreateProject(this.session.rules)) {
+    if (!this.session || !this.canOpenCreate()) {
       this.post({ type: 'projectEditError', message: HASH_REJECTED });
       return;
     }
@@ -1179,6 +1258,7 @@ class BetaSession implements vscode.Disposable {
       id_channel: nextChannel,
       id_channel_fix: nextFix,
       token: nextToken,
+      is_prod: !testEnv,
     });
     if (this.disposed) {
       return;
@@ -1189,8 +1269,10 @@ class BetaSession implements vscode.Disposable {
           ? HASH_REJECTED
           : saved.reason === 'title'
             ? PROJECT_TITLE_TAKEN
-            : saved.reason === 'channel'
-              ? PROJECT_CHANNEL_TAKEN
+          : saved.reason === 'channel'
+            ? PROJECT_CHANNEL_TAKEN
+            : saved.reason === 'slot'
+              ? PROJECT_SLOT_TAKEN
               : PROJECT_SAVE_FAILED;
       this.post({ type: 'projectEditError', message });
       return;
@@ -2290,6 +2372,7 @@ class BetaSession implements vscode.Disposable {
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     const channel = project?.id_channel_fix || this.fixChannelId;
     if (
+      !project ||
       !this.canFamily('write_fix') ||
       !channel ||
       !/^[a-f0-9]{64}$/.test(this.adminHash) ||
@@ -2299,7 +2382,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'enabledResult', id: messageId, ok: false, notice: PUBLISH_FAILED });
       return;
     }
-    const saved = await setBetaFixEnabled(this.key, this.adminHash, fixId, enabled);
+    const saved = await setBetaFixEnabled(this.key, this.adminHash, project.id_project, fixId, enabled);
     if (this.disposed) {
       return;
     }
@@ -2315,7 +2398,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'enabledResult', id: messageId, ok: true, enabled });
       return;
     }
-    const reverted = await setBetaFixEnabled(this.key, this.adminHash, fixId, !enabled);
+    const reverted = await setBetaFixEnabled(this.key, this.adminHash, project.id_project, fixId, !enabled);
     if (this.disposed) {
       return;
     }
@@ -2338,6 +2421,7 @@ class BetaSession implements vscode.Disposable {
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     const channel = project?.id_channel_fix || this.fixChannelId;
     if (
+      !project ||
       !this.canFamily('write_fix') ||
       !channel ||
       !/^[a-f0-9]{64}$/.test(this.adminHash) ||
@@ -2347,7 +2431,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'flagResult', id: messageId, field, ok: false, notice: FLAG_FAILED });
       return;
     }
-    const saved = await setBetaFixFlag(this.key, this.adminHash, fixId, field, value);
+    const saved = await setBetaFixFlag(this.key, this.adminHash, project.id_project, fixId, field, value);
     if (this.disposed) {
       return;
     }
@@ -2363,7 +2447,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'flagResult', id: messageId, field, ok: true, value });
       return;
     }
-    const reverted = await setBetaFixFlag(this.key, this.adminHash, fixId, field, !value);
+    const reverted = await setBetaFixFlag(this.key, this.adminHash, project.id_project, fixId, field, !value);
     if (this.disposed) {
       return;
     }
@@ -2429,7 +2513,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'editResult', id: messageId, ok: false, notice: EDIT_FAILED });
       return;
     }
-    const saved = await setBetaFixText(this.key, this.adminHash, fixId, text, dialog.text, platform);
+    const saved = await setBetaFixText(this.key, this.adminHash, project.id_project, fixId, text, dialog.text, platform);
     if (this.disposed) {
       return;
     }
@@ -2452,7 +2536,15 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (!patched) {
-      const reverted = await setBetaFixText(this.key, this.adminHash, fixId, previousText, previousDialog, previousPlatform);
+      const reverted = await setBetaFixText(
+        this.key,
+        this.adminHash,
+        project.id_project,
+        fixId,
+        previousText,
+        previousDialog,
+        previousPlatform,
+      );
       if (this.disposed) {
         return;
       }
@@ -2765,6 +2857,8 @@ class BetaSession implements vscode.Disposable {
         .filter((project) => hasFamily(session.rules, project.id_project, 'manage_project'))
         .map((project) => project.id),
       canCreateProject: mayCreateProject(session.rules),
+      slotProd: session.slots.prod,
+      slotTest: session.slots.test,
       canWriteMessage: this.canFamily('write_message'),
       canWriteFix: this.canFamily('write_fix'),
       fonts: fontsOf(this.prefs),
@@ -2777,6 +2871,22 @@ class BetaSession implements vscode.Disposable {
       showAndroid: this.showAndroid,
       showIos: this.showIos,
     };
+    this.syncTabTitle();
+  }
+
+  /** Editor tab label: "BetaFix - project", or BetaFix when none is open. */
+  private syncTabTitle(): void {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    this.applyTabTitle(project?.title ?? '');
+  }
+
+  private applyTabTitle(projectTitle: string): void {
+    const name = projectTitle.trim();
+    const title = name ? `BetaFix - ${name}` : 'BetaFix';
+    if (this.panel.title !== title) {
+      this.panel.title = title;
+    }
   }
 
   private post(message: ViewMessage): void {

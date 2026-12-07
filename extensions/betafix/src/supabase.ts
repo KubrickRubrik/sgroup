@@ -15,7 +15,7 @@ export interface RuleRow {
   id_project: number;
   id_profile: number;
   family: string;
-  /** 1, 2 or 3. Null until the session payload includes level. */
+  /** 0 means the right is off. 1, 2 or 3 are granted levels. Null until the payload includes level. */
   level: number | null;
 }
 
@@ -24,7 +24,10 @@ const RIGHT_FAMILIES = ['manage_project', 'read_project', 'write_message', 'writ
 export function hasFamily(rules: RuleRow[], idProject: number, family: string): boolean {
   const name = family.trim().toLowerCase();
   return rules.some(
-    (rule) => rule.id_project === idProject && rule.family.trim().toLowerCase() === name,
+    (rule) =>
+      rule.id_project === idProject &&
+      rule.family.trim().toLowerCase() === name &&
+      rule.level !== 0,
   );
 }
 
@@ -33,7 +36,7 @@ export function manageLevel(rules: RuleRow[], idProject: number): number | null 
   const rule = rules.find(
     (item) => item.id_project === idProject && item.family.trim().toLowerCase() === 'manage_project',
   );
-  if (!rule || rule.level === null) {
+  if (!rule || rule.level === null || rule.level === 0) {
     return null;
   }
   return rule.level;
@@ -62,6 +65,14 @@ export interface ProjectRow {
   id_channel: string;
   id_channel_fix: string;
   token: string;
+  /** True writes fixes into the prod tables. False is TestEnv. */
+  isProd: boolean;
+}
+
+/** Whether a prod row and a test row already exist in the whole project table. */
+export interface ProjectSlots {
+  prod: boolean;
+  test: boolean;
 }
 
 export interface BetaFixInsert {
@@ -85,7 +96,7 @@ export interface AdminListItem {
 }
 
 export type SessionResult =
-  | { ok: true; admin: AdminProfile; rules: RuleRow[]; projects: ProjectRow[] }
+  | { ok: true; admin: AdminProfile; rules: RuleRow[]; projects: ProjectRow[]; slots: ProjectSlots }
   | { ok: false; reason: 'rejected' | 'unavailable' };
 
 export type AdminListResult =
@@ -115,7 +126,7 @@ export async function loadSession(apiKey: string, adminHash: string): Promise<Se
   const projects = asArray(body.projects)
     .map(asProject)
     .filter((row): row is ProjectRow => row !== undefined);
-  return { ok: true, admin, rules, projects };
+  return { ok: true, admin, rules, projects, slots: asSlots(body.slots) };
 }
 
 export async function listActiveAdmins(key: string, adminHash: string): Promise<AdminListResult> {
@@ -226,14 +237,24 @@ export async function insertBetaFix(
 export async function setBetaFixEnabled(
   key: string,
   adminHash: string,
+  idProject: number,
   fixId: number,
   enabled: boolean,
 ): Promise<{ ok: true } | { ok: false; detail: string }> {
-  if (!key || /[\r\n]/.test(key) || !/^[a-f0-9]{64}$/.test(adminHash) || !Number.isSafeInteger(fixId) || fixId < 1) {
-    return { ok: false, detail: 'пустой ключ, хеш или fix_id' };
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(idProject) ||
+    idProject < 1 ||
+    !Number.isSafeInteger(fixId) ||
+    fixId < 1
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, проект или fix_id' };
   }
   const result = await write(key, '/rpc/set_beta_fix_enabled', {
     p_key: adminHash,
+    p_id_project: idProject,
     p_fix_id: fixId,
     p_enabled: enabled,
   });
@@ -246,6 +267,7 @@ export async function setBetaFixEnabled(
 export async function setBetaFixText(
   key: string,
   adminHash: string,
+  idProject: number,
   fixId: number,
   text: string,
   dialog: string | null,
@@ -256,13 +278,15 @@ export async function setBetaFixText(
     !key ||
     /[\r\n]/.test(key) ||
     !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(idProject) ||
+    idProject < 1 ||
     !Number.isSafeInteger(fixId) ||
     fixId < 1 ||
     !body ||
     body.length > 8000 ||
     !isFixPlatform(platform)
   ) {
-    return { ok: false, detail: 'пустой ключ, хеш, fix_id, текст или платформа' };
+    return { ok: false, detail: 'пустой ключ, хеш, проект, fix_id, текст или платформа' };
   }
   const quote = dialog === null ? null : dialog.trim();
   if (quote !== null && (quote.length === 0 || quote.length > 1024)) {
@@ -270,6 +294,7 @@ export async function setBetaFixText(
   }
   const result = await write(key, '/rpc/set_beta_fix_text', {
     p_key: adminHash,
+    p_id_project: idProject,
     p_fix_id: fixId,
     p_text: body,
     p_dialog: quote,
@@ -284,6 +309,7 @@ export async function setBetaFixText(
 export async function setBetaFixFlag(
   key: string,
   adminHash: string,
+  idProject: number,
   fixId: number,
   field: 'release' | 'thanks',
   value: boolean,
@@ -292,14 +318,17 @@ export async function setBetaFixFlag(
     !key ||
     /[\r\n]/.test(key) ||
     !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(idProject) ||
+    idProject < 1 ||
     !Number.isSafeInteger(fixId) ||
     fixId < 1 ||
     (field !== 'release' && field !== 'thanks')
   ) {
-    return { ok: false, detail: 'пустой ключ, хеш, fix_id или поле' };
+    return { ok: false, detail: 'пустой ключ, хеш, проект, fix_id или поле' };
   }
   const result = await write(key, '/rpc/set_beta_fix_flag', {
     p_key: adminHash,
+    p_id_project: idProject,
     p_fix_id: fixId,
     p_field: field,
     p_value: value,
@@ -324,7 +353,7 @@ export type UpdateProjectResult =
 
 export type CreateProjectResult =
   | { ok: true; id: number }
-  | { ok: false; reason: 'rejected' | 'title' | 'channel' | 'unavailable' };
+  | { ok: false; reason: 'rejected' | 'title' | 'channel' | 'slot' | 'unavailable' };
 
 export type UpdateProfileResult =
   | { ok: true }
@@ -447,7 +476,7 @@ export async function updateBetaProject(
 export async function insertBetaProject(
   key: string,
   adminHash: string,
-  row: Omit<BetaProjectUpdate, 'id'>,
+  row: Omit<BetaProjectUpdate, 'id'> & { is_prod: boolean },
 ): Promise<CreateProjectResult> {
   const title = row.title.trim();
   const channel = row.id_channel.trim();
@@ -462,7 +491,8 @@ export async function insertBetaProject(
     /[\r\n]/.test(token) ||
     !/^\d{5,}$/.test(channel) ||
     !/^\d{5,}$/.test(fix) ||
-    channel === fix
+    channel === fix ||
+    typeof row.is_prod !== 'boolean'
   ) {
     return { ok: false, reason: 'unavailable' };
   }
@@ -472,6 +502,7 @@ export async function insertBetaProject(
     p_id_channel: channel,
     p_id_channel_fix: fix,
     p_token: token,
+    p_is_prod: row.is_prod,
   });
   if (!result.ok) {
     return { ok: false, reason: createProjectReason(result.status, result.detail) };
@@ -524,12 +555,15 @@ function failureReason(status: number): 'rejected' | 'unavailable' {
 function createProjectReason(
   status: number,
   detail: string,
-): 'rejected' | 'title' | 'channel' | 'unavailable' {
+): 'rejected' | 'title' | 'channel' | 'slot' | 'unavailable' {
   if (/title taken/i.test(detail)) {
     return 'title';
   }
   if (/channel taken/i.test(detail)) {
     return 'channel';
+  }
+  if (/slot taken/i.test(detail)) {
+    return 'slot';
   }
   if (status === 401 || status === 403 || /admin key rejected/i.test(detail)) {
     return 'rejected';
@@ -633,7 +667,7 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function asRightLevel(value: unknown): number | null {
   const level = asInt(value);
-  if (level === 1 || level === 2 || level === 3) {
+  if (level === 0 || level === 1 || level === 2 || level === 3) {
     return level;
   }
   return null;
@@ -798,6 +832,15 @@ function asProject(value: unknown): ProjectRow | undefined {
     id_channel: idChannel,
     id_channel_fix: asChannel(row.id_channel_fix),
     token,
+    isProd: row.is_prod === true,
+  };
+}
+
+function asSlots(value: unknown): ProjectSlots {
+  const row = asRecord(value);
+  return {
+    prod: row?.prod === true,
+    test: row?.test === true,
   };
 }
 

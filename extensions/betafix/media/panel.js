@@ -2490,7 +2490,7 @@
     if (!year || !month || !day) {
       return '';
     }
-    return '(' + day + '.' + month + '.' + String(year).slice(-2) + ')';
+    return day + '.' + month + '.' + String(year).slice(-2);
   }
 
   function dayMarkNode(day) {
@@ -3090,6 +3090,7 @@
     panel.classList.remove('is-busy');
     const save = panel.querySelector('.bf-project-save');
     if (save instanceof HTMLButtonElement) {
+      save.querySelector('.spinner')?.remove();
       save.disabled = false;
     }
     const error = panel.querySelector('.bf-project-error');
@@ -3180,6 +3181,18 @@
       panel.append(rights);
     }
 
+    const testEnv = document.createElement('label');
+    testEnv.className = 'bf-project-field bf-project-switch';
+    const testCaption = document.createElement('span');
+    testCaption.textContent = 'TestEnv project';
+    const testInput = document.createElement('input');
+    testInput.type = 'checkbox';
+    testInput.dataset.field = 'testEnv';
+    testInput.checked = message.testEnv === true;
+    testInput.disabled = message.testEnvLocked === true;
+    testEnv.append(testCaption, testInput);
+    panel.append(testEnv);
+
     const save = document.createElement('button');
     save.type = 'submit';
     save.className = 'bf-project-save';
@@ -3228,6 +3241,10 @@
       projectEditBusy = true;
       panel.classList.add('is-busy');
       save.disabled = true;
+      const spinner = document.createElement('span');
+      spinner.className = 'spinner';
+      spinner.setAttribute('aria-hidden', 'true');
+      save.prepend(spinner);
       vscode.postMessage(
         creating
           ? {
@@ -3236,6 +3253,7 @@
               idChannel: bugs,
               idChannelFix: fix,
               token: token,
+              testEnv: testInput.checked,
             }
           : {
               type: 'saveProject',
@@ -3323,13 +3341,18 @@
     if (!rightsState) {
       return [];
     }
-    return rightsState.profiles.map((profile) => ({
-      id_profile: profile.idProfile,
-      rights: RIGHT_FAMILIES.filter((family) => profile.rights[family].on).map((family) => ({
-        family: family,
-        level: profile.rights[family].level,
-      })),
-    }));
+    return rightsState.profiles
+      .filter(
+        (profile) =>
+          profile.listed !== false || RIGHT_FAMILIES.some((family) => profile.rights[family].on),
+      )
+      .map((profile) => ({
+        id_profile: profile.idProfile,
+        rights: RIGHT_FAMILIES.filter((family) => profile.rights[family].on).map((family) => ({
+          family: family,
+          level: profile.rights[family].level,
+        })),
+      }));
   }
 
   function renderRights() {
@@ -3442,6 +3465,7 @@
           .map((item) => ({
             idProfile: item.idProfile,
             nickname: typeof item.nickname === 'string' ? item.nickname : '',
+            listed: item.listed !== false,
             rights: rightsRecord(item.rights, selfId, item.idProfile),
           }))
       : [];
@@ -3682,7 +3706,10 @@
     );
     canWriteMessage = message.canWriteMessage === true;
     if (projectCreate instanceof HTMLButtonElement) {
-      projectCreate.disabled = message.canCreateProject !== true;
+      const both = message.slotProd === true && message.slotTest === true;
+      const neither = message.slotProd !== true && message.slotTest !== true;
+      projectCreate.hidden = both;
+      projectCreate.disabled = both || (!neither && message.canCreateProject !== true);
     }
     canWriteFix = message.canWriteFix === true;
     activeProfileId = typeof message.activeProfileId === 'number' ? message.activeProfileId : null;
@@ -3873,7 +3900,7 @@
 
   projectCreate?.addEventListener('click', (event) => {
     event.stopPropagation();
-    if (!(projectCreate instanceof HTMLButtonElement) || projectCreate.disabled) {
+    if (!(projectCreate instanceof HTMLButtonElement) || projectCreate.disabled || projectCreate.hidden) {
       return;
     }
     closeMenus();

@@ -5,6 +5,7 @@
 -- Создание профиля сверяет проверочный код с private.beta_feedback_code.
 -- beta_feedback_admin, beta_feedback_code, beta_feedback_rules, beta_feedback_project,
 -- beta_feedback_fixes и beta_feedback_fixes_links лежат в private.
+-- При is_prod true фиксы идут в beta_feedback_fixes_prod и beta_feedback_fixes_links_prod.
 -- Сначала beta_feedback/private_schema.sql, затем заново функции, которые их читают.
 
 -- Вход. Сейчас выполнять этот, пока авторизация не заработает:
@@ -18,13 +19,17 @@
 --   beta_feedback/create_beta_profile.sql
 -- Правка проекта (manage_project):
 --   beta_feedback/update_beta_project.sql
--- Создание проекта (manage_project level 1 или 2 на любом своём проекте):
+-- Создание проекта (пустая таблица — любой активный админ; иначе manage_project level 1 или 2):
 --   beta_feedback/create_beta_project.sql
--- Права профилей проекта (manage_project level 1 или 2):
+-- Права профилей проекта (manage_project level 1 или 2).
+-- Список — все админы, в том числе без строки beta_feedback_rules на проекте:
 --   beta_feedback/list_beta_project_rights.sql
 --   beta_feedback/save_beta_project_rights.sql
 
--- Запись фикса:
+-- Запись фикса. Таблица выбирается по is_prod проекта из ленты.
+-- is_prod false: beta_feedback_fixes и beta_feedback_fixes_links.
+-- is_prod true: beta_feedback_fixes_prod и beta_feedback_fixes_links_prod.
+-- clear_beta_feedback таблицы *_prod не чистит.
 --   beta_feedback/insert_beta_fix.sql
 --   beta_feedback/set_beta_fix_enabled.sql
 --   beta_feedback/set_beta_fix_flag.sql
