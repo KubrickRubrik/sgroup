@@ -1622,6 +1622,110 @@ button.pill {
   flex-wrap: wrap;
 }
 
+.bf-pages-spacer {
+  flex: 1;
+}
+
+#page-sync.is-busy {
+  pointer-events: none;
+}
+
+.bf-sync-panel {
+  width: min(520px, calc(100% - 24px));
+}
+
+.bf-sync-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.bf-sync-cancel {
+  background: var(--vscode-button-secondaryBackground, transparent);
+  border: 1px solid var(--vscode-widget-border, transparent);
+  border-radius: 2px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  font: inherit;
+  padding: 4px 12px;
+}
+
+.bf-sync-cancel:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.bf-sync-note,
+.bf-sync-empty {
+  color: var(--vscode-descriptionForeground);
+  margin: 0;
+}
+
+.bf-sync-list-wrap {
+  min-height: 0;
+  position: relative;
+}
+
+.bf-sync-list {
+  max-height: 320px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.bf-sync-list::-webkit-scrollbar {
+  display: none;
+}
+
+.bf-sync-row {
+  align-items: center;
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-widget-border, rgba(128, 128, 128, 0.35)));
+  display: flex;
+  gap: 8px;
+  padding: 6px 8px 6px 0;
+}
+
+.bf-sync-id {
+  flex: 0 0 auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.bf-sync-ids {
+  color: var(--vscode-descriptionForeground);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bf-sync-go {
+  align-items: center;
+  background: var(--vscode-button-secondaryBackground, transparent);
+  border: 1px solid var(--vscode-widget-border, transparent);
+  border-radius: 2px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  font: inherit;
+  gap: 8px;
+  padding: 4px 10px;
+}
+
+.bf-sync-go:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+#sync-start:disabled,
+.bf-sync-go:disabled {
+  cursor: default;
+  opacity: 1;
+}
+
+.bf-sync-row-note {
+  margin: 0 0 6px;
+}
+
 #page-refresh.is-busy {
   pointer-events: none;
 }

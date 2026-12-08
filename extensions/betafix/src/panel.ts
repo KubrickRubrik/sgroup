@@ -22,13 +22,18 @@ import {
   clearRecentMessages,
   copyRecentMessages,
   discordMessageRef,
+  indexReleaseFixes,
+  isBetaFixNote,
   latestReleaseNumber,
   listMessages,
   listThreadReplies,
   loadDiscordFace,
   messageThreadId,
   messageUrl,
+  probeBugMessage,
   readMessage,
+  threadHasBetaFix,
+  type ReleaseHit,
   PAGE,
   postAsFace,
   postMessage,
@@ -58,8 +63,10 @@ import {
   insertBetaProject,
   hasFamily,
   listActiveAdmins,
+  listBetaFixesForSync,
   listBetaProjectRights,
   loadSession,
+  type BetaFixSyncRow,
   saveBetaProjectRights,
   setBetaFixEnabled,
   setBetaFixFlag,
@@ -117,6 +124,10 @@ const PUBLISH_SPLIT = 'Состояние в базе и в Discord разъех
 const REPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DISCORD_PROFILE = 'Не удалось прочитать профиль Discord';
 const WEBHOOK_DENIED = 'Боту Discord нужно право «Управлять вебхуками»';
+const SYNC_CODE = 'Код не принят';
+const SYNC_IDS = 'fix_id: целые числа через запятую';
+const SYNC_UNREAD = 'Тред не дочитан, такие фиксы в список не попали';
+const SYNC_STALE = 'Список относится к другому проекту';
 
 interface FontView {
   fontPage: number;
@@ -192,11 +203,27 @@ type ViewMessage =
   | { type: 'projectRightsError'; message: string }
   | { type: 'profileEdit'; nickname: string; discordId: string }
   | { type: 'profileEditSaved' }
-  | { type: 'profileEditError'; message: string };
+  | { type: 'profileEditError'; message: string }
+  | { type: 'syncScanResult'; ticket: number; ok: true; rows: { fixId: number; replyIds: string[] }[]; notice: string }
+  | { type: 'syncScanResult'; ticket: number; ok: false; notice: string }
+  | { type: 'syncFixResult'; ticket: number; fixId: number; ok: boolean; replyIds: string[]; notice: string };
 
 interface ThreadState {
   replies: Reply[];
   hasMore: boolean;
+}
+
+interface SyncHole {
+  text: string;
+  dialog: string | null;
+  enabled: boolean;
+  release: boolean;
+  thanks: boolean;
+  platform: 1 | 2 | 3;
+  replyTo: string[];
+  reportIds: string[];
+  missing: string[];
+  toneById: Record<string, 'error' | 'idea' | 'talk'>;
 }
 
 type ReadySession = Extract<SessionResult, { ok: true }>;
@@ -257,6 +284,11 @@ class BetaSession implements vscode.Disposable {
   private hooks: Record<string, DiscordHook> = {};
   private prefs: ProfilePrefs = defaultPrefs();
   private deliveryNotice = '';
+  private faceDetail = '';
+  private syncTicket = 0;
+  private syncProjectId: number | null = null;
+  private readonly syncHoles = new Map<number, SyncHole>();
+  private readonly syncReleases = new Map<number, ReleaseHit>();
   private admins: AdminListItem[] = [];
   private settings?: BetaSettings;
   private seal?: BetaSeal;
@@ -494,6 +526,16 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'refreshPages') {
       await this.refreshPages();
+      return;
+    }
+    if (row.type === 'syncScan') {
+      this.syncTicket = typeof row.ticket === 'number' && Number.isSafeInteger(row.ticket) ? row.ticket : 0;
+      await this.syncScan(typeof row.code === 'string' ? row.code : '', typeof row.fixIds === 'string' ? row.fixIds : '');
+      return;
+    }
+    if (row.type === 'syncFix' && typeof row.fixId === 'number') {
+      this.syncTicket = typeof row.ticket === 'number' && Number.isSafeInteger(row.ticket) ? row.ticket : 0;
+      await this.syncFix(row.fixId);
       return;
     }
     if (row.type === 'toggleSort') {
@@ -1932,7 +1974,7 @@ class BetaSession implements vscode.Disposable {
         return;
       }
       if (!page.ok) {
-        this.post({ type: 'banner', text: DISCORD_ERROR });
+        this.post({ type: 'banner', text: noticeWithReason(DISCORD_ERROR, page.detail) });
         return;
       }
       if (page.chips.length === 0) {
@@ -1984,7 +2026,7 @@ class BetaSession implements vscode.Disposable {
         return;
       }
       if (!page.ok) {
-        this.post({ type: 'banner', text: DISCORD_ERROR });
+        this.post({ type: 'banner', text: noticeWithReason(DISCORD_ERROR, page.detail) });
         this.post({ type: 'threadIdle', id });
         return;
       }
@@ -2026,7 +2068,7 @@ class BetaSession implements vscode.Disposable {
         return;
       }
       if (!page.ok) {
-        this.post({ type: 'banner', text: DISCORD_ERROR });
+        this.post({ type: 'banner', text: noticeWithReason(DISCORD_ERROR, page.detail) });
         this.post({ type: 'threadIdle', id });
         return;
       }
@@ -2082,7 +2124,11 @@ class BetaSession implements vscode.Disposable {
     const discordId = this.session.admin.id_discord_profile;
     const face = discordId ? await this.ensureFace() : undefined;
     if (discordId && !face) {
-      this.post({ type: 'sendResult', accepted: false, notice: DISCORD_PROFILE });
+      this.post({
+        type: 'sendResult',
+        accepted: false,
+        notice: noticeWithReason(DISCORD_PROFILE, this.faceDetail),
+      });
       return;
     }
     const nick = face?.name || this.session.admin.nickname.trim() || '—';
@@ -2106,7 +2152,11 @@ class BetaSession implements vscode.Disposable {
           return;
         }
         if (told === 'error') {
-          this.post({ type: 'sendResult', accepted: false, notice: DISCORD_ERROR });
+          this.post({
+            type: 'sendResult',
+            accepted: false,
+            notice: noticeWithReason(DISCORD_ERROR, this.deliveryNotice),
+          });
           return;
         }
       }
@@ -2133,7 +2183,11 @@ class BetaSession implements vscode.Disposable {
         return;
       }
       if (failed) {
-        this.post({ type: 'sendResult', accepted: false, notice: this.deliveryNotice || SEND_REFUSED });
+        this.post({
+          type: 'sendResult',
+          accepted: false,
+          notice: noticeWithReason(SEND_REFUSED, this.deliveryNotice),
+        });
         return;
       }
     } else {
@@ -2145,7 +2199,7 @@ class BetaSession implements vscode.Disposable {
     this.post({
       type: 'sendResult',
       accepted: true,
-      notice: failed ? this.deliveryNotice || SEND_ERROR : undefined,
+      notice: failed ? noticeWithReason(SEND_ERROR, this.deliveryNotice) : undefined,
     });
   }
 
@@ -2170,8 +2224,7 @@ class BetaSession implements vscode.Disposable {
     }
     if (!saved.ok) {
       console.error(`BetaFix: ${SEND_ERROR}. ${saved.detail}`);
-      void vscode.window.showErrorMessage(`BetaFix: ${SEND_ERROR}. ${saved.detail}`);
-      this.post({ type: 'sendResult', accepted: false, notice: SEND_ERROR });
+      this.post({ type: 'sendResult', accepted: false, notice: noticeWithReason(SEND_ERROR, saved.detail) });
       return;
     }
     const delivered = await this.publishRelease(
@@ -2192,8 +2245,382 @@ class BetaSession implements vscode.Disposable {
     this.post({
       type: 'sendResult',
       accepted: true,
-      notice: delivered ? undefined : DISCORD_PARTIAL,
+      notice: delivered ? undefined : noticeWithReason(DISCORD_PARTIAL, this.deliveryNotice),
     });
+  }
+
+  private async syncScan(code: string, fixIdRaw: string): Promise<void> {
+    const parsed = parseSyncFixIds(fixIdRaw);
+    if (!parsed.ok) {
+      this.post({ type: 'syncScanResult', ticket: this.syncTicket, ok: false, notice: SYNC_IDS });
+      return;
+    }
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    if (!session || !project || !this.canFamily('write_fix') || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'syncScanResult', ticket: this.syncTicket, ok: false, notice: RELEASE_DENIED });
+      return;
+    }
+    const bugs = project.id_channel;
+    const fixes = project.id_channel_fix;
+    if (!this.token || !/^\d{5,}$/.test(bugs) || !/^\d{5,}$/.test(fixes)) {
+      this.post({ type: 'syncScanResult', ticket: this.syncTicket, ok: false, notice: SEND_REFUSED });
+      return;
+    }
+    const listed = await listBetaFixesForSync(this.key, this.adminHash, code, project.id_project, parsed.ids);
+    if (this.disposed) {
+      return;
+    }
+    if (!listed.ok) {
+      this.post({
+        type: 'syncScanResult', ticket: this.syncTicket,
+        ok: false,
+        notice: /admin key rejected/i.test(listed.detail) ? SYNC_CODE : noticeWithReason(DISCORD_ERROR, listed.detail),
+      });
+      return;
+    }
+    if (listed.rows.length === 0) {
+      this.syncHoles.clear();
+      this.syncReleases.clear();
+      this.syncProjectId = project.id;
+      this.post({ type: 'syncScanResult', ticket: this.syncTicket, ok: true, rows: [], notice: '' });
+      return;
+    }
+    const indexed = await indexReleaseFixes(this.token, fixes);
+    if (this.disposed) {
+      return;
+    }
+    if (!indexed.ok) {
+      this.post({ type: 'syncScanResult', ticket: this.syncTicket, ok: false, notice: noticeWithReason(DISCORD_ERROR, indexed.detail) });
+      return;
+    }
+    this.syncReleases.clear();
+    indexed.hits.forEach((hit, id) => this.syncReleases.set(id, hit));
+    this.syncHoles.clear();
+    this.syncProjectId = project.id;
+    let unread = false;
+    const rows: { fixId: number; replyIds: string[] }[] = [];
+    for (const row of listed.rows) {
+      const measured = await this.measureHole(bugs, row);
+      if (this.disposed) {
+        return;
+      }
+      if (measured.status === 'error') {
+        this.syncHoles.clear();
+        this.post({ type: 'syncScanResult', ticket: this.syncTicket, ok: false, notice: noticeWithReason(DISCORD_ERROR, measured.detail) });
+        return;
+      }
+      if (measured.status === 'unread') {
+        unread = true;
+        continue;
+      }
+      if (measured.status === 'skip') {
+        continue;
+      }
+      this.syncHoles.set(row.fixId, measured.hole);
+      rows.push({ fixId: row.fixId, replyIds: measured.hole.missing });
+    }
+    this.post({
+      type: 'syncScanResult', ticket: this.syncTicket,
+      ok: true,
+      rows,
+      notice: unread ? SYNC_UNREAD : '',
+    });
+  }
+
+  private async measureHole(
+    channelId: string,
+    row: BetaFixSyncRow,
+  ): Promise<
+    | { status: 'skip' }
+    | { status: 'unread' }
+    | { status: 'error'; detail: string }
+    | { status: 'hole'; hole: SyncHole }
+  > {
+    const toneById: SyncHole['toneById'] = {};
+    const missing: string[] = [];
+    for (const id of row.replyTo) {
+      const probed = await probeBugMessage(this.token, channelId, id);
+      if (!probed.ok) {
+        return { status: 'error', detail: probed.detail };
+      }
+      if (!probed.found) {
+        return { status: 'skip' };
+      }
+      toneById[id] = probed.probe.tone;
+      if (!probed.probe.threadId) {
+        missing.push(id);
+        continue;
+      }
+      const note = await threadHasBetaFix(this.token, probed.probe.threadId);
+      if (!note.ok) {
+        return { status: 'error', detail: note.detail };
+      }
+      if (note.state === 'unread') {
+        return { status: 'unread' };
+      }
+      if (note.state === 'no') {
+        missing.push(id);
+      }
+    }
+    if (missing.length === 0) {
+      return { status: 'skip' };
+    }
+    return {
+      status: 'hole',
+      hole: {
+        text: row.text,
+        dialog: row.dialog,
+        enabled: row.enabled,
+        release: row.release,
+        thanks: row.thanks,
+        platform: row.platform,
+        replyTo: row.replyTo,
+        reportIds: row.reportIds,
+        missing,
+        toneById,
+      },
+    };
+  }
+
+  private async syncFix(fixId: number): Promise<void> {
+    const hole = this.syncHoles.get(fixId);
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    if (!hole || !session || !project || project.id !== this.syncProjectId) {
+      this.post({ type: 'syncFixResult', ticket: this.syncTicket, fixId, ok: false, replyIds: hole?.missing ?? [], notice: SYNC_STALE });
+      return;
+    }
+    if (!this.canFamily('write_fix') || !/^[a-f0-9]{64}$/.test(this.adminHash)) {
+      this.post({ type: 'syncFixResult', ticket: this.syncTicket, fixId, ok: false, replyIds: hole.missing, notice: RELEASE_DENIED });
+      return;
+    }
+    const bugs = project.id_channel;
+    const fixChannel = project.id_channel_fix || this.fixChannelId;
+    if (!this.token || !/^\d{5,}$/.test(bugs) || !/^\d{5,}$/.test(fixChannel)) {
+      this.post({ type: 'syncFixResult', ticket: this.syncTicket, fixId, ok: false, replyIds: hole.missing, notice: SEND_REFUSED });
+      return;
+    }
+    const discordId = session.admin.id_discord_profile;
+    const face = discordId ? await this.ensureFace() : undefined;
+    if (this.disposed) {
+      return;
+    }
+    if (discordId && !face) {
+      this.post({
+        type: 'syncFixResult', ticket: this.syncTicket,
+        fixId,
+        ok: false,
+        replyIds: hole.missing,
+        notice: noticeWithReason(DISCORD_PROFILE, this.faceDetail),
+      });
+      return;
+    }
+    const open = await this.confirmMissing(bugs, hole);
+    if (this.disposed) {
+      return;
+    }
+    if (open.status === 'error') {
+      this.post({
+        type: 'syncFixResult', ticket: this.syncTicket,
+        fixId,
+        ok: false,
+        replyIds: hole.missing,
+        notice: noticeWithReason(DISCORD_ERROR, open.detail),
+      });
+      return;
+    }
+    if (open.status === 'gone') {
+      this.syncHoles.delete(fixId);
+      this.post({ type: 'syncFixResult', ticket: this.syncTicket, fixId, ok: true, replyIds: [], notice: '' });
+      return;
+    }
+    hole.missing = open.missing;
+    if (open.postIds.length === 0) {
+      if (open.missing.length === 0) {
+        this.syncHoles.delete(fixId);
+      }
+      this.post({
+        type: 'syncFixResult', ticket: this.syncTicket,
+        fixId,
+        ok: open.missing.length === 0,
+        replyIds: open.missing,
+        notice: open.unread ? SYNC_UNREAD : '',
+      });
+      return;
+    }
+    this.deliveryNotice = '';
+    const ownerName = session.admin.nickname.trim() || '—';
+    const nick = face?.name || ownerName;
+    const linked = await this.ensureSyncRelease(fixChannel, fixId, hole, session.admin.id_profile, ownerName);
+    if (this.disposed) {
+      return;
+    }
+    if (!linked.ok) {
+      this.post({
+        type: 'syncFixResult', ticket: this.syncTicket,
+        fixId,
+        ok: false,
+        replyIds: hole.missing,
+        notice: noticeWithReason(SEND_REFUSED, linked.detail),
+      });
+      if (linked.posted && !this.disposed) {
+        await this.refreshPages();
+      }
+      return;
+    }
+    const notice = `beta_fix\nсообщен [релизный фикс](${linked.link})\nОтветил: ${nick}`;
+    const failed: string[] = [];
+    let postedAny = linked.posted;
+    for (const id of open.postIds) {
+      const wrote = await this.postSyncNote(bugs, id, hole.toneById[id] ?? 'talk', notice);
+      if (this.disposed) {
+        return;
+      }
+      if (wrote) {
+        postedAny = true;
+      } else {
+        failed.push(id);
+      }
+    }
+    const left = [...failed, ...open.held];
+    hole.missing = left;
+    if (left.length === 0) {
+      this.syncHoles.delete(fixId);
+    }
+    let rowNotice = '';
+    if (failed.length > 0) {
+      rowNotice = noticeWithReason(failed.length < open.postIds.length ? DISCORD_PARTIAL : SEND_REFUSED, this.deliveryNotice);
+    } else if (open.held.length > 0) {
+      rowNotice = SYNC_UNREAD;
+    }
+    this.post({
+      type: 'syncFixResult', ticket: this.syncTicket,
+      fixId,
+      ok: left.length === 0,
+      replyIds: left,
+      notice: rowNotice,
+    });
+    if (postedAny && !this.disposed) {
+      await this.refreshPages();
+    }
+  }
+
+  private async confirmMissing(
+    channelId: string,
+    hole: SyncHole,
+  ): Promise<
+    | { status: 'error'; detail: string }
+    | { status: 'gone' }
+    | { status: 'ready'; missing: string[]; postIds: string[]; held: string[]; unread: boolean }
+  > {
+    const postIds: string[] = [];
+    const held: string[] = [];
+    let unread = false;
+    for (const id of hole.missing) {
+      const probed = await probeBugMessage(this.token, channelId, id);
+      if (!probed.ok) {
+        return { status: 'error', detail: probed.detail };
+      }
+      if (!probed.found) {
+        return { status: 'gone' };
+      }
+      hole.toneById[id] = probed.probe.tone;
+      if (!probed.probe.threadId) {
+        postIds.push(id);
+        continue;
+      }
+      const note = await threadHasBetaFix(this.token, probed.probe.threadId);
+      if (!note.ok) {
+        return { status: 'error', detail: note.detail };
+      }
+      if (note.state === 'yes') {
+        continue;
+      }
+      if (note.state === 'unread') {
+        unread = true;
+        held.push(id);
+        continue;
+      }
+      postIds.push(id);
+    }
+    return { status: 'ready', missing: [...postIds, ...held], postIds, held, unread };
+  }
+
+  private async ensureSyncRelease(
+    fixChannel: string,
+    fixId: number,
+    hole: SyncHole,
+    ownerId: number,
+    ownerName: string,
+  ): Promise<{ ok: true; link: string; posted: boolean } | { ok: false; detail: string; posted: boolean }> {
+    const existing = this.syncReleases.get(fixId);
+    if (existing) {
+      const link = messageUrl(existing.guildId, existing.channelId, existing.messageId);
+      if (!link) {
+        return { ok: false, detail: 'не собрана ссылка на сообщение', posted: false };
+      }
+      return { ok: true, link, posted: false };
+    }
+    const current = await latestReleaseNumber(this.token, fixChannel);
+    if (!current.ok) {
+      return { ok: false, detail: stepReason('номер релиза', current.detail), posted: false };
+    }
+    const embed = releaseEmbed({
+      ownerId,
+      ownerName,
+      messageIds: hole.replyTo,
+      categories: this.syncCategories(hole),
+      reportIds: hole.reportIds,
+      n: current.n + 1,
+      dialog: hole.dialog ?? undefined,
+      fixId,
+      enabled: hole.enabled,
+      release: hole.release,
+      thanks: hole.thanks,
+      platform: hole.platform,
+    });
+    const posted = await this.deliver(fixChannel, hole.text, '', embed, 'канал фикса');
+    if (!posted) {
+      return { ok: false, detail: this.deliveryNotice || 'канал фикса', posted: false };
+    }
+    this.rememberGuild(posted.guildId);
+    const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
+    const link = messageUrl(guild, posted.channelId, posted.id);
+    this.syncReleases.set(fixId, { messageId: posted.id, channelId: posted.channelId, guildId: guild });
+    if (!link) {
+      return { ok: false, detail: 'не собрана ссылка на сообщение', posted: true };
+    }
+    return { ok: true, link, posted: true };
+  }
+
+  private syncCategories(hole: SyncHole): Array<'error' | 'idea' | 'talk'> {
+    const categories: Array<'error' | 'idea' | 'talk'> = [];
+    const seen = new Set<string>();
+    for (const id of hole.replyTo) {
+      const tone = hole.toneById[id];
+      if (!tone || seen.has(tone)) {
+        continue;
+      }
+      seen.add(tone);
+      categories.push(tone);
+    }
+    return categories;
+  }
+
+  private async postSyncNote(channelId: string, messageId: string, tone: Chip['tone'], content: string): Promise<boolean> {
+    let threadId = await messageThreadId(this.token, channelId, messageId);
+    if (!threadId) {
+      const started = await startThread(this.token, channelId, messageId, threadTitle(tone));
+      const threadDetail = started.ok ? '' : started.detail;
+      threadId = started.ok ? started.threadId : await messageThreadId(this.token, channelId, messageId);
+      if (!threadId) {
+        this.noteDelivery(stepReason('создание ветки', threadDetail));
+        return false;
+      }
+    }
+    const posted = await this.deliver(channelId, content, threadId, undefined, 'ответ в ветку');
+    return Boolean(posted);
   }
 
   private async publishRelease(
@@ -2212,10 +2639,12 @@ class BetaSession implements vscode.Disposable {
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
     const fixChannel = project?.id_channel_fix || this.fixChannelId;
     if (!session || !fixChannel) {
+      this.noteDelivery('нет канала релизного фикса');
       return false;
     }
     const current = await latestReleaseNumber(this.token, fixChannel);
-    if (current === undefined) {
+    if (!current.ok) {
+      this.noteDelivery(stepReason('номер релиза', current.detail));
       return false;
     }
     const embed = releaseEmbed({
@@ -2224,7 +2653,7 @@ class BetaSession implements vscode.Disposable {
       messageIds: ids,
       categories: this.releaseCategories(ids),
       reportIds,
-      n: current + 1,
+      n: current.n + 1,
       dialog: dialog ?? undefined,
       fixId,
       enabled,
@@ -2232,7 +2661,7 @@ class BetaSession implements vscode.Disposable {
       thanks,
       platform,
     });
-    const posted = await this.deliver(fixChannel, text, '', embed);
+    const posted = await this.deliver(fixChannel, text, '', embed, 'канал фикса');
     if (!posted) {
       return false;
     }
@@ -2243,6 +2672,7 @@ class BetaSession implements vscode.Disposable {
     const guild = posted.guildId || this.guildId || (await this.lookupGuild(fixChannel));
     const link = messageUrl(guild, posted.channelId, posted.id);
     if (!link) {
+      this.noteDelivery('не собрана ссылка на сообщение');
       return false;
     }
     const notice = `beta_fix\nсообщен [релизный фикс](${link})\nОтветил: ${nick}`;
@@ -2272,6 +2702,7 @@ class BetaSession implements vscode.Disposable {
   private async parentHasReleaseFix(id: string): Promise<'yes' | 'no' | 'error'> {
     const chip = this.chips.find((item) => item.id === id);
     if (!chip || !this.token) {
+      this.noteDelivery('нет сообщения или токена');
       return 'error';
     }
     if (!chip.threadId) {
@@ -2291,6 +2722,7 @@ class BetaSession implements vscode.Disposable {
     for (let page = 0; page < 40; page += 1) {
       const listed = await listThreadReplies(this.token, chip.threadId, before);
       if (!listed.ok) {
+        this.noteDelivery(stepReason('чтение ответов', listed.detail));
         return 'error';
       }
       if (listed.page.replies.some((reply) => isBetaFixText(reply.text))) {
@@ -2305,6 +2737,7 @@ class BetaSession implements vscode.Disposable {
       }
       before = oldest;
     }
+    this.noteDelivery('в ветке слишком много ответов');
     return 'error';
   }
 
@@ -2387,14 +2820,19 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (!saved.ok) {
-      this.post({ type: 'enabledResult', id: messageId, ok: false, notice: PUBLISH_FAILED });
+      this.post({
+        type: 'enabledResult',
+        id: messageId,
+        ok: false,
+        notice: noticeWithReason(PUBLISH_FAILED, saved.detail),
+      });
       return;
     }
     const patched = await patchReleaseEnabled(this.token, channel, messageId, enabled, this.hooks[channel], webhook);
     if (this.disposed) {
       return;
     }
-    if (patched) {
+    if (patched.ok) {
       this.post({ type: 'enabledResult', id: messageId, ok: true, enabled });
       return;
     }
@@ -2406,7 +2844,7 @@ class BetaSession implements vscode.Disposable {
       type: 'enabledResult',
       id: messageId,
       ok: false,
-      notice: reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT,
+      notice: noticeWithReason(reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT, patched.detail),
     });
   }
 
@@ -2436,14 +2874,20 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (!saved.ok) {
-      this.post({ type: 'flagResult', id: messageId, field, ok: false, notice: FLAG_FAILED });
+      this.post({
+        type: 'flagResult',
+        id: messageId,
+        field,
+        ok: false,
+        notice: noticeWithReason(FLAG_FAILED, saved.detail),
+      });
       return;
     }
     const patched = await patchReleaseFlag(this.token, channel, messageId, field, value, this.hooks[channel], webhook);
     if (this.disposed) {
       return;
     }
-    if (patched) {
+    if (patched.ok) {
       this.post({ type: 'flagResult', id: messageId, field, ok: true, value });
       return;
     }
@@ -2456,7 +2900,7 @@ class BetaSession implements vscode.Disposable {
       id: messageId,
       field,
       ok: false,
-      notice: reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT,
+      notice: noticeWithReason(reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT, patched.detail),
     });
   }
 
@@ -2519,7 +2963,7 @@ class BetaSession implements vscode.Disposable {
     }
     if (!saved.ok) {
       console.error(`BetaFix: ${EDIT_FAILED}. ${saved.detail}`);
-      this.post({ type: 'editResult', id: messageId, ok: false, notice: EDIT_FAILED });
+      this.post({ type: 'editResult', id: messageId, ok: false, notice: noticeWithReason(EDIT_FAILED, saved.detail) });
       return;
     }
     const patched = await patchReleaseText(
@@ -2535,7 +2979,7 @@ class BetaSession implements vscode.Disposable {
     if (this.disposed) {
       return;
     }
-    if (!patched) {
+    if (!patched.ok) {
       const reverted = await setBetaFixText(
         this.key,
         this.adminHash,
@@ -2552,7 +2996,7 @@ class BetaSession implements vscode.Disposable {
         type: 'editResult',
         id: messageId,
         ok: false,
-        notice: reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT,
+        notice: noticeWithReason(reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT, patched.detail),
       });
       return;
     }
@@ -2569,7 +3013,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async postToChannel(content: string): Promise<boolean> {
-    const posted = await this.deliver(this.channelId, content);
+    const posted = await this.deliver(this.channelId, content, '', undefined, 'канал');
     if (!posted?.chip) {
       return false;
     }
@@ -2605,13 +3049,15 @@ class BetaSession implements vscode.Disposable {
     let threadId = chip.threadId;
     if (!threadId) {
       const started = await startThread(this.token, this.channelId, chip.id, threadTitle(chip.tone));
+      const threadDetail = started.ok ? '' : started.detail;
       threadId = started.ok ? started.threadId : await messageThreadId(this.token, this.channelId, chip.id);
       if (!threadId) {
+        this.noteDelivery(stepReason('создание ветки', threadDetail));
         return false;
       }
       chip.threadId = threadId;
     }
-    const posted = await this.deliver(this.channelId, content, threadId);
+    const posted = await this.deliver(this.channelId, content, threadId, undefined, 'ответ в ветку');
     if (!posted) {
       return false;
     }
@@ -2624,6 +3070,7 @@ class BetaSession implements vscode.Disposable {
   private async refreshThread(id: string): Promise<boolean> {
     const chip = this.chips.find((item) => item.id === id);
     if (!chip?.threadId || !this.token) {
+      this.noteDelivery('чтение ответов — ветка не найдена');
       return false;
     }
     this.threads.delete(id);
@@ -2632,6 +3079,7 @@ class BetaSession implements vscode.Disposable {
       return false;
     }
     if (!page.ok) {
+      this.noteDelivery(stepReason('чтение ответов', page.detail));
       return false;
     }
     const replies = page.page.replies.map((reply) => this.paintReply(reply));
@@ -2679,18 +3127,22 @@ class BetaSession implements vscode.Disposable {
       return undefined;
     }
     if (cached && cached.id === id && cached.name && cached.avatar) {
+      this.faceDetail = '';
       return cached;
     }
     if (!this.token) {
+      this.faceDetail = 'токен бота не задан';
       return undefined;
     }
-    const face = await loadDiscordFace(this.token, id);
-    if (!face) {
+    const loaded = await loadDiscordFace(this.token, id);
+    if (!loaded.face) {
+      this.faceDetail = loaded.detail;
       return cached && cached.id === id ? cached : undefined;
     }
-    this.prefs = { ...clonePrefs(this.prefs), discord: face };
+    this.faceDetail = '';
+    this.prefs = { ...clonePrefs(this.prefs), discord: loaded.face };
     await this.persist();
-    return face;
+    return loaded.face;
   }
 
   private async deliver(
@@ -2698,22 +3150,26 @@ class BetaSession implements vscode.Disposable {
     content: string,
     threadId = '',
     embed?: DiscordEmbed,
+    step = '',
   ): Promise<PostedMessage | undefined> {
     const discordId = this.session?.admin.id_discord_profile ?? '';
     if (!discordId) {
       const posted = await postMessage(this.token, threadId || channelId, content, embed);
-      return posted.ok ? posted.message : undefined;
+      if (!posted.ok) {
+        this.noteDelivery(stepReason(step, posted.detail));
+        return undefined;
+      }
+      return posted.message;
     }
     const face = await this.ensureFace();
     if (!face) {
-      this.deliveryNotice = DISCORD_PROFILE;
+      this.noteDelivery(stepReason(step, noticeWithReason(DISCORD_PROFILE, this.faceDetail)));
       return undefined;
     }
     const posted = await postAsFace(this.token, channelId, content, face, this.hooks[channelId], threadId, embed);
     if (!posted.ok) {
-      if (posted.denied) {
-        this.deliveryNotice = WEBHOOK_DENIED;
-      }
+      const reason = posted.denied ? noticeWithReason(WEBHOOK_DENIED, posted.detail) : posted.detail;
+      this.noteDelivery(stepReason(step, reason));
       return undefined;
     }
     const prev = this.hooks[channelId];
@@ -2722,6 +3178,19 @@ class BetaSession implements vscode.Disposable {
       await this.persist();
     }
     return posted.message;
+  }
+
+  private noteDelivery(detail: string): void {
+    const text = detail.replace(/\s+/g, ' ').trim();
+    if (!text) {
+      return;
+    }
+    const parts = this.deliveryNotice ? this.deliveryNotice.split('; ') : [];
+    if (parts.includes(text)) {
+      return;
+    }
+    parts.push(text);
+    this.deliveryNotice = parts.join('; ');
   }
 
   private paintChip(chip: Chip): Chip {
@@ -2909,7 +3378,34 @@ class BetaSession implements vscode.Disposable {
 }
 
 function isBetaFixText(text: string): boolean {
-  return text.split('\n').some((line) => line.trim() === 'beta_fix');
+  return isBetaFixNote(text);
+}
+
+function parseSyncFixIds(raw: string): { ok: true; ids: number[] } | { ok: false } {
+  const text = raw.trim();
+  if (!text) {
+    return { ok: true, ids: [] };
+  }
+  const parts = text.split(',').map((part) => part.trim()).filter((part) => part.length > 0);
+  if (parts.length === 0 || parts.length > 200) {
+    return { ok: false };
+  }
+  const ids: number[] = [];
+  const seen = new Set<number>();
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) {
+      return { ok: false };
+    }
+    const id = Number(part);
+    if (!Number.isSafeInteger(id) || id < 1) {
+      return { ok: false };
+    }
+    if (!seen.has(id)) {
+      seen.add(id);
+      ids.push(id);
+    }
+  }
+  return { ok: true, ids };
 }
 
 function createFailure(result: { ok: false; reason: 'exists' | 'failed' | 'orphan'; code?: string }): string {
@@ -3027,6 +3523,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <button id="page-refresh" class="history-btn" type="button" title="Обновить" aria-label="Обновить"><span class="scale-ico scale-ico-refresh"></span></button>
       <button id="page-bags" class="bf-page-btn" type="button" aria-pressed="true">Баги</button>
       <button id="page-fixes" class="bf-page-btn" type="button" aria-pressed="false">Релизный фикс</button>
+      <span class="bf-pages-spacer" aria-hidden="true"></span>
+      <button id="page-sync" class="history-btn" type="button" title="Синхронизация Discord" aria-label="Синхронизация Discord" disabled>${icon(RECORD_MAIL)}</button>
     </div>
     <div class="bf-filters">
       <button id="sort-order" class="history-btn" type="button" aria-pressed="false" title="Сначала старые" aria-label="Сначала старые"><span class="scale-ico scale-ico-sort"></span></button>
@@ -3178,6 +3676,7 @@ const EXPLORER = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="curren
 const SETTINGS6 = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.5 2.47363L23 11.9999L17.5 21.5262H6.5L1 11.9999L6.5 2.47363H17.5ZM8.63398 8.16979L13.634 16.83L15.366 15.83L10.366 7.16979L8.63398 8.16979Z"/></svg>`;
 const EYE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/></svg>`;
 const EYE_OFF = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="m2 2 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+const RECORD_MAIL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M9.74284 15H14.2572C13.4718 14.0491 13 12.8296 13 11.5C13 8.46243 15.4624 6 18.5 6C21.5376 6 24 8.46243 24 11.5C24 14.5376 21.5376 17 18.5 17H5.5C2.46243 17 0 14.5376 0 11.5C0 8.46243 2.46243 6 5.5 6C8.53757 6 11 8.46243 11 11.5C11 12.8296 10.5282 14.0491 9.74284 15ZM5.5 13C6.32843 13 7 12.3284 7 11.5C7 10.6716 6.32843 10 5.5 10C4.67157 10 4 10.6716 4 11.5C4 12.3284 4.67157 13 5.5 13ZM18.5 13C19.3284 13 20 12.3284 20 11.5C20 10.6716 19.3284 10 18.5 10C17.6716 10 17 10.6716 17 11.5C17 12.3284 17.6716 13 18.5 13Z"/></svg>`;
 const GEAR = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M7.99997 6C6.89497 6 5.99997 6.895 5.99997 8C5.99997 9.105 6.89497 10 7.99997 10C9.10497 10 9.99997 9.105 9.99997 8C9.99997 6.895 9.10497 6 7.99997 6ZM7.99997 9C7.44797 9 6.99997 8.552 6.99997 8C6.99997 7.448 7.44797 7 7.99997 7C8.55197 7 8.99997 7.448 8.99997 8C8.99997 8.552 8.55197 9 7.99997 9ZM14.565 9.715L13.279 8.628C13.245 8.599 13.213 8.567 13.184 8.533C12.888 8.186 12.931 7.667 13.279 7.372L14.565 6.285C14.693 6.177 14.742 6.003 14.691 5.844C14.386 4.903 13.882 4.04 13.219 3.308C13.139 3.22 13.027 3.172 12.912 3.172C12.865 3.172 12.818 3.18 12.773 3.196L11.186 3.761C11.144 3.776 11.1 3.788 11.056 3.796C11.006 3.805 10.956 3.81 10.907 3.81C10.515 3.81 10.167 3.532 10.094 3.134L9.79097 1.482C9.76097 1.318 9.63397 1.188 9.46997 1.153C8.98997 1.051 8.49897 1 8.00097 1C7.50297 1 7.01097 1.052 6.53097 1.153C6.36697 1.188 6.23997 1.318 6.20997 1.482L5.90797 3.134C5.89997 3.178 5.88797 3.221 5.87297 3.263C5.75197 3.6 5.43397 3.81 5.09397 3.81C5.00197 3.81 4.90797 3.794 4.81597 3.762L3.22897 3.197C3.18397 3.181 3.13597 3.173 3.08997 3.173C2.97497 3.173 2.86297 3.221 2.78297 3.309C2.11897 4.041 1.61597 4.904 1.30997 5.845C1.25797 6.004 1.30797 6.178 1.43597 6.286L2.72197 7.373C2.75597 7.402 2.78797 7.434 2.81697 7.468C3.11297 7.815 3.06997 8.334 2.72197 8.629L1.43597 9.716C1.30797 9.824 1.25897 9.998 1.30997 10.157C1.61497 11.098 2.11897 11.961 2.78297 12.693C2.86297 12.781 2.97497 12.829 3.08997 12.829C3.13697 12.829 3.18397 12.821 3.22897 12.805L4.81597 12.24C4.85797 12.225 4.90197 12.213 4.94597 12.205C4.99597 12.196 5.04597 12.192 5.09497 12.192C5.48697 12.192 5.83497 12.47 5.90797 12.868L6.20997 14.52C6.23997 14.684 6.36697 14.814 6.53097 14.849C7.01097 14.951 7.50297 15.002 8.00097 15.002C8.49897 15.002 8.99097 14.95 9.46997 14.849C9.63397 14.814 9.76097 14.684 9.79097 14.52L10.094 12.868C10.102 12.824 10.114 12.781 10.129 12.739C10.25 12.402 10.568 12.192 10.908 12.192C11 12.192 11.094 12.208 11.186 12.24L12.772 12.805C12.818 12.821 12.865 12.829 12.911 12.829C13.026 12.829 13.138 12.781 13.218 12.693C13.882 11.961 14.385 11.098 14.69 10.157C14.742 9.998 14.692 9.824 14.564 9.716L14.565 9.715ZM12.728 11.726L11.521 11.296C11.323 11.226 11.117 11.19 10.908 11.19C10.139 11.19 9.44697 11.676 9.18797 12.399C9.15397 12.492 9.12897 12.588 9.11097 12.686L8.88097 13.937C8.59097 13.979 8.29597 14 8.00097 14C7.70597 14 7.41097 13.979 7.11997 13.936L6.89097 12.685C6.73197 11.818 5.97697 11.189 5.09497 11.189C4.98697 11.189 4.87697 11.199 4.76597 11.219C4.66897 11.237 4.57397 11.262 4.47997 11.295L3.27297 11.725C2.90497 11.264 2.61097 10.759 2.39397 10.214L3.36797 9.391C3.74097 9.076 3.96797 8.634 4.00797 8.148C4.04797 7.662 3.89497 7.19 3.57797 6.818C3.51397 6.743 3.44297 6.672 3.36797 6.608L2.39397 5.785C2.61097 5.24 2.90497 4.734 3.27297 4.274L4.47997 4.704C4.67797 4.774 4.88397 4.81 5.09397 4.81C5.86297 4.81 6.55497 4.324 6.81397 3.601C6.84797 3.507 6.87297 3.411 6.89097 3.314L7.11997 2.063C7.41097 2.021 7.70597 1.999 8.00097 1.999C8.29597 1.999 8.59097 2.02 8.88097 2.062L9.10997 3.313C9.26897 4.18 10.024 4.809 10.906 4.809C11.014 4.809 11.124 4.799 11.234 4.779C11.331 4.761 11.427 4.736 11.521 4.703L12.728 4.273C13.096 4.733 13.39 5.239 13.607 5.784L12.634 6.607C12.261 6.922 12.033 7.364 11.994 7.85C11.954 8.336 12.107 8.809 12.424 9.18C12.489 9.256 12.559 9.326 12.635 9.39L13.609 10.213C13.392 10.758 13.098 11.264 12.73 11.724L12.728 11.726Z"/></svg>`;
 const CLOSE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M10.5859 12.0001L2.79297 4.20718L4.20718 2.79297L12.0001 10.5858L19.793 2.79297L21.2072 4.20718L13.4143 12.0001L21.2072 19.7929L19.793 21.2072L12.0001 13.4143L4.20718 21.2072L2.79297 19.7929L10.5859 12.0001Z"/></svg>`;
 
@@ -3261,6 +3760,26 @@ function threadTitle(tone: Chip['tone']): string {
 
 function dataError(detail: string): string {
   return `Ошибка запроса данных: ${detail}`;
+}
+
+function noticeWithReason(summary: string, detail: string): string {
+  const reason = detail.replace(/\s+/g, ' ').trim();
+  if (!reason || summary.includes(reason)) {
+    return summary;
+  }
+  const clipped = reason.length > 400 ? `${reason.slice(0, 399)}…` : reason;
+  return `${summary}: ${clipped}`;
+}
+
+function stepReason(step: string, detail: string): string {
+  const reason = detail.replace(/\s+/g, ' ').trim();
+  if (!step) {
+    return reason;
+  }
+  if (!reason) {
+    return step;
+  }
+  return `${step} — ${reason}`;
 }
 
 function discordUnauthorized(detail: string): boolean {

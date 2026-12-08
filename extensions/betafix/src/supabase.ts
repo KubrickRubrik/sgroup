@@ -234,6 +234,56 @@ export async function insertBetaFix(
   return { ok: false, detail: 'нет fix_id' };
 }
 
+export interface BetaFixSyncRow {
+  fixId: number;
+  text: string;
+  dialog: string | null;
+  enabled: boolean;
+  release: boolean;
+  thanks: boolean;
+  platform: 1 | 2 | 3;
+  replyTo: string[];
+  reportIds: string[];
+}
+
+const SYNC_CODE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Read fix rows for the Discord gap scan. The code is checked inside the function. */
+export async function listBetaFixesForSync(
+  key: string,
+  adminHash: string,
+  code: string,
+  idProject: number,
+  fixIds: number[],
+): Promise<{ ok: true; rows: BetaFixSyncRow[] } | { ok: false; detail: string }> {
+  const proof = code.trim();
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !SYNC_CODE.test(proof) ||
+    !Number.isSafeInteger(idProject) ||
+    idProject < 1 ||
+    fixIds.length > 200 ||
+    fixIds.some((id) => !Number.isSafeInteger(id) || id < 1)
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, код или проект' };
+  }
+  const result = await write(key, '/rpc/list_beta_fixes_for_sync', {
+    p_key: adminHash,
+    p_code: proof,
+    p_id_project: idProject,
+    p_fix_ids: fixIds.length > 0 ? fixIds : null,
+  });
+  if (!result.ok) {
+    return { ok: false, detail: result.detail };
+  }
+  const rows = asArray(result.body)
+    .map(asSyncRow)
+    .filter((row): row is BetaFixSyncRow => row !== undefined);
+  return { ok: true, rows };
+}
+
 export async function setBetaFixEnabled(
   key: string,
   adminHash: string,
@@ -753,6 +803,47 @@ function asInt(value: unknown): number | undefined {
     }
   }
   return undefined;
+}
+
+function asSyncRow(value: unknown): BetaFixSyncRow | undefined {
+  const row = asRecord(value);
+  if (!row) {
+    return undefined;
+  }
+  const fixId = asInt(row.fix_id);
+  const text = typeof row.text === 'string' ? row.text.trim() : '';
+  if (
+    fixId === undefined ||
+    fixId < 1 ||
+    !text ||
+    !isFixPlatform(row.platform) ||
+    typeof row.enabled !== 'boolean' ||
+    typeof row.release !== 'boolean' ||
+    typeof row.thanks !== 'boolean'
+  ) {
+    return undefined;
+  }
+  const replyTo = asArray(row.reply_to_id_message)
+    .map(asSnowflake)
+    .filter((id) => id.length > 0);
+  if (replyTo.length === 0) {
+    return undefined;
+  }
+  const reportIds = asArray(row.report_ids).filter(
+    (id): id is string => typeof id === 'string' && SYNC_CODE.test(id.trim()),
+  );
+  const dialog = typeof row.dialog === 'string' && row.dialog.trim() ? row.dialog.trim() : null;
+  return {
+    fixId,
+    text,
+    dialog,
+    enabled: row.enabled,
+    release: row.release,
+    thanks: row.thanks,
+    platform: row.platform,
+    replyTo,
+    reportIds: reportIds.map((id) => id.trim()),
+  };
 }
 
 function asAdminListItem(value: unknown): AdminListItem | undefined {

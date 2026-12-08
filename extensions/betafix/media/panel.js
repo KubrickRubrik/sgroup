@@ -37,6 +37,7 @@
   const pageRefresh = document.getElementById('page-refresh');
   const pageBags = document.getElementById('page-bags');
   const pageFixes = document.getElementById('page-fixes');
+  const pageSync = document.getElementById('page-sync');
   const filterAndroid = document.getElementById('filter-android');
   const filterIos = document.getElementById('filter-ios');
   const filterErrors = document.getElementById('filter-errors');
@@ -151,6 +152,10 @@
   let canManageProjectIds = new Set();
   let canWriteMessage = false;
   let canWriteFix = false;
+  let syncBusy = false;
+  let syncWanted = false;
+  let syncTicket = 0;
+  let syncRows = [];
   let projectEditBusy = false;
   let profileEditBusy = false;
   let rightsEditBusy = false;
@@ -253,11 +258,20 @@
     actions.append(close);
     row.append(icon, textEl, actions);
     notice.append(row);
+    const sticky = kind === 'error';
+    if (sticky) {
+      notice.classList.add('is-open');
+    }
     notices.prepend(notice);
-    let timer = window.setTimeout(dismiss, NOTICE_MS);
+    let timer = 0;
     function dismiss() {
-      window.clearTimeout(timer);
+      if (timer) {
+        window.clearTimeout(timer);
+      }
       notice.remove();
+    }
+    if (!sticky) {
+      timer = window.setTimeout(dismiss, NOTICE_MS);
     }
     close.addEventListener('click', (event) => {
       event.preventDefault();
@@ -265,7 +279,7 @@
       dismiss();
     });
     requestAnimationFrame(() => {
-      if (!notice.isConnected) {
+      if (!notice.isConnected || sticky) {
         return;
       }
       const clamped = textEl.clientHeight;
@@ -283,7 +297,9 @@
           return;
         }
         notice.classList.add('is-open');
-        window.clearTimeout(timer);
+        if (timer) {
+          window.clearTimeout(timer);
+        }
       });
       actions.insertBefore(expand, close);
     });
@@ -486,6 +502,7 @@
   }
 
   function showAuth(error, busy, key) {
+    closeSyncPanels();
     sessionOn = false;
     hideStage();
     if (fixesChips) {
@@ -3712,8 +3729,15 @@
       projectCreate.disabled = both || (!neither && message.canCreateProject !== true);
     }
     canWriteFix = message.canWriteFix === true;
+    const nextProjectId = typeof message.activeProjectId === 'number' ? message.activeProjectId : null;
+    if (nextProjectId !== activeProjectId) {
+      closeSyncPanels();
+    }
+    if (pageSync) {
+      pageSync.disabled = !canWriteFix || syncBusy;
+    }
     activeProfileId = typeof message.activeProfileId === 'number' ? message.activeProfileId : null;
-    activeProjectId = typeof message.activeProjectId === 'number' ? message.activeProjectId : null;
+    activeProjectId = nextProjectId;
     pendingProfile = null;
     locks.clear();
     if (Array.isArray(message.locks)) {
@@ -3963,12 +3987,301 @@
     }
   }
 
+  function removeSyncBackdrop() {
+    const backdrop = document.getElementById('sync-backdrop');
+    if (backdrop) {
+      backdrop.remove();
+    }
+  }
+
+  function setSyncBusy(busy) {
+    syncBusy = busy;
+    if (pageSync) {
+      pageSync.classList.toggle('is-busy', busy);
+      pageSync.disabled = busy || !canWriteFix;
+    }
+    const panel = document.getElementById('sync-panel');
+    if (panel) {
+      panel.classList.toggle('is-busy', busy);
+      if (!busy) {
+        panel.querySelectorAll('button .spinner').forEach((node) => node.remove());
+        const start = document.getElementById('sync-start');
+        if (start instanceof HTMLButtonElement) {
+          start.disabled = false;
+        }
+      }
+    }
+  }
+
+  function paintSyncSpinner(button) {
+    if (!(button instanceof HTMLButtonElement) || button.querySelector('.spinner')) {
+      return;
+    }
+    const spinner = document.createElement('span');
+    spinner.className = 'spinner';
+    spinner.setAttribute('aria-hidden', 'true');
+    button.disabled = true;
+    button.prepend(spinner);
+  }
+
+  function closeSyncPanels() {
+    syncTicket += 1;
+    syncWanted = false;
+    syncRows = [];
+    removeSyncBackdrop();
+    setSyncBusy(false);
+  }
+
+  function syncField(labelText, id, placeholder) {
+    const field = document.createElement('label');
+    field.className = 'bf-project-field';
+    const name = document.createElement('span');
+    name.textContent = labelText;
+    const input = document.createElement('input');
+    input.id = id;
+    input.type = 'text';
+    input.spellcheck = false;
+    input.autocomplete = 'off';
+    if (placeholder) {
+      input.placeholder = placeholder;
+    }
+    field.append(name, input);
+    return { field: field, input: input };
+  }
+
+  function openSyncAsk() {
+    if (!canWriteFix || syncBusy) {
+      return;
+    }
+    closeSyncPanels();
+    syncWanted = true;
+    const backdrop = document.createElement('div');
+    backdrop.id = 'sync-backdrop';
+    backdrop.className = 'bf-project-backdrop';
+    const panel = document.createElement('form');
+    panel.id = 'sync-panel';
+    panel.className = 'bf-project-panel bf-sync-panel';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Запустить синхронизацию дискорда и таблиц?';
+    const codeField = syncField('Проверочный код', 'sync-code', '');
+    const idField = syncField('fix_id', 'sync-ids', '1, 2, 3');
+    const error = document.createElement('p');
+    error.className = 'error bf-project-error';
+    error.hidden = true;
+    const actions = document.createElement('div');
+    actions.className = 'bf-sync-actions';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.className = 'bf-sync-cancel';
+    cancel.textContent = 'Отмена';
+    const start = document.createElement('button');
+    start.type = 'submit';
+    start.id = 'sync-start';
+    start.className = 'bf-project-save';
+    start.textContent = 'Запустить';
+    actions.append(cancel, start);
+    panel.append(heading, codeField.field, idField.field, error, actions);
+    panel.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (syncBusy) {
+        return;
+      }
+      const code = codeField.input.value.trim();
+      const fixIds = idField.input.value.trim();
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(code)) {
+        error.hidden = false;
+        error.textContent = 'Код не принят';
+        return;
+      }
+      if (fixIds && !/^\d+(\s*,\s*\d+)*$/.test(fixIds)) {
+        error.hidden = false;
+        error.textContent = 'fix_id: целые числа через запятую';
+        return;
+      }
+      error.hidden = true;
+      error.textContent = '';
+      setSyncBusy(true);
+      paintSyncSpinner(start);
+      vscode.postMessage({ type: 'syncScan', code: code, fixIds: fixIds, ticket: syncTicket });
+    });
+    cancel.addEventListener('click', () => {
+      if (!syncBusy) {
+        closeSyncPanels();
+      }
+    });
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop && !syncBusy) {
+        closeSyncPanels();
+      }
+    });
+    backdrop.append(panel);
+    document.body.append(backdrop);
+    codeField.input.focus();
+  }
+
+  function showSyncList(notice, rows) {
+    syncRows = rows
+      .filter((row) => row && typeof row.fixId === 'number')
+      .map((row) => ({
+        fixId: row.fixId,
+        replyIds: Array.isArray(row.replyIds) ? row.replyIds.filter((id) => typeof id === 'string') : [],
+        notice: '',
+      }));
+    removeSyncBackdrop();
+    syncWanted = true;
+    setSyncBusy(false);
+    const backdrop = document.createElement('div');
+    backdrop.id = 'sync-backdrop';
+    backdrop.className = 'bf-project-backdrop';
+    const panel = document.createElement('div');
+    panel.id = 'sync-panel';
+    panel.className = 'bf-project-panel bf-sync-panel';
+    const heading = document.createElement('h2');
+    heading.textContent = 'Синхронизация Discord';
+    const note = document.createElement('p');
+    note.id = 'sync-note';
+    note.className = 'bf-sync-note';
+    note.hidden = !notice;
+    note.textContent = notice || '';
+    const empty = document.createElement('p');
+    empty.id = 'sync-empty';
+    empty.className = 'bf-sync-empty';
+    empty.textContent = 'Дыр нет';
+    const wrap = document.createElement('div');
+    wrap.className = 'bf-sync-list-wrap';
+    const list = document.createElement('div');
+    list.id = 'sync-list';
+    list.className = 'bf-sync-list';
+    const bar = document.createElement('div');
+    bar.className = 'bf-overlay';
+    bar.hidden = true;
+    const thumb = document.createElement('div');
+    thumb.className = 'bf-overlay-thumb';
+    bar.append(thumb);
+    list.addEventListener('scroll', () => updateOverlay(list, bar, thumb));
+    wrap.append(list, bar);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'bf-sync-cancel';
+    close.textContent = 'Закрыть';
+    close.addEventListener('click', () => closeSyncPanels());
+    panel.append(heading, note, empty, wrap, close);
+    backdrop.addEventListener('click', (event) => {
+      if (event.target === backdrop && !syncBusy) {
+        closeSyncPanels();
+      }
+    });
+    backdrop.append(panel);
+    document.body.append(backdrop);
+    renderSyncList();
+  }
+
+  function renderSyncList() {
+    const list = document.getElementById('sync-list');
+    const empty = document.getElementById('sync-empty');
+    const wrap = list ? list.parentElement : null;
+    const bar = wrap ? wrap.querySelector('.bf-overlay') : null;
+    const thumb = wrap ? wrap.querySelector('.bf-overlay-thumb') : null;
+    if (!list || !empty) {
+      return;
+    }
+    const hasRows = syncRows.length > 0;
+    empty.hidden = hasRows;
+    list.hidden = !hasRows;
+    list.replaceChildren();
+    syncRows.forEach((row) => {
+      const line = document.createElement('div');
+      line.className = 'bf-sync-row';
+      const id = document.createElement('span');
+      id.className = 'bf-sync-id';
+      id.textContent = String(row.fixId);
+      const ids = document.createElement('span');
+      ids.className = 'bf-sync-ids';
+      ids.textContent = row.replyIds.join(', ');
+      ids.title = row.replyIds.join(', ');
+      const go = document.createElement('button');
+      go.type = 'button';
+      go.className = 'bf-sync-go';
+      go.textContent = 'Синхронизировать';
+      go.disabled = syncBusy || !canWriteFix;
+      go.addEventListener('click', () => {
+        if (syncBusy || !canWriteFix) {
+          return;
+        }
+        setSyncBusy(true);
+        paintSyncSpinner(go);
+        vscode.postMessage({ type: 'syncFix', fixId: row.fixId, ticket: syncTicket });
+      });
+      line.append(id, ids, go);
+      list.append(line);
+      if (row.notice) {
+        const note = document.createElement('p');
+        note.className = 'error bf-sync-row-note';
+        note.textContent = row.notice;
+        list.append(note);
+      }
+    });
+    if (list && bar && thumb) {
+      window.requestAnimationFrame(() => updateOverlay(list, bar, thumb));
+    }
+  }
+
+  function onSyncScan(message) {
+    if (message.ticket !== syncTicket || !syncWanted) {
+      return;
+    }
+    if (message.ok !== true) {
+      setSyncBusy(false);
+      const error = document.querySelector('#sync-panel .bf-project-error');
+      if (error) {
+        error.hidden = false;
+        error.textContent = typeof message.notice === 'string' && message.notice ? message.notice : 'Не удалось отправить';
+      }
+      return;
+    }
+    showSyncList(typeof message.notice === 'string' ? message.notice : '', Array.isArray(message.rows) ? message.rows : []);
+  }
+
+  function onSyncFix(message) {
+    if (message.ticket !== syncTicket) {
+      return;
+    }
+    setSyncBusy(false);
+    if (!syncWanted || typeof message.fixId !== 'number') {
+      return;
+    }
+    const replyIds = Array.isArray(message.replyIds)
+      ? message.replyIds.filter((id) => typeof id === 'string')
+      : [];
+    if (message.ok === true && replyIds.length === 0) {
+      syncRows = syncRows.filter((row) => row.fixId !== message.fixId);
+    } else {
+      const row = syncRows.find((item) => item.fixId === message.fixId);
+      if (row) {
+        if (replyIds.length > 0) {
+          row.replyIds = replyIds;
+        }
+        row.notice = typeof message.notice === 'string' ? message.notice : '';
+      }
+    }
+    renderSyncList();
+  }
+
   pageRefresh.addEventListener('click', () => {
     if (pageRefresh.disabled) {
       return;
     }
     vscode.postMessage({ type: 'refreshPages' });
   });
+
+  if (pageSync) {
+    pageSync.addEventListener('click', () => {
+      if (pageSync.disabled) {
+        return;
+      }
+      openSyncAsk();
+    });
+  }
 
   pageBags.addEventListener('click', () => {
     selectPage('bags');
@@ -4582,6 +4895,14 @@
       const busy = message.active === true;
       pageRefresh.classList.toggle('is-busy', busy);
       pageRefresh.disabled = busy;
+      return;
+    }
+    if (message.type === 'syncScanResult') {
+      onSyncScan(message);
+      return;
+    }
+    if (message.type === 'syncFixResult') {
+      onSyncFix(message);
       return;
     }
     if (message.type === 'chips') {

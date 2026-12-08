@@ -124,7 +124,7 @@ export async function listThreadReplies(
   token: string,
   threadId: string,
   before?: string,
-): Promise<{ ok: true; page: ThreadPage } | { ok: false }> {
+): Promise<{ ok: true; page: ThreadPage } | { ok: false; detail: string }> {
   const pageSize = before ? THREAD_PAGE : THREAD_INITIAL;
   const params = new URLSearchParams();
   params.set('limit', String(pageSize + 1));
@@ -133,7 +133,7 @@ export async function listThreadReplies(
   }
   const listed = await getMessages(token, threadId, params);
   if (!listed.ok) {
-    return { ok: false };
+    return { ok: false, detail: listed.detail };
   }
   const body = listed.messages;
   const replies = body
@@ -146,22 +146,25 @@ export async function listThreadReplies(
 }
 
 /** Newest release number already stored in the channel. 0 when the channel has none. */
-export async function latestReleaseNumber(token: string, channelId: string): Promise<number | undefined> {
+export async function latestReleaseNumber(
+  token: string,
+  channelId: string,
+): Promise<{ ok: true; n: number } | { ok: false; detail: string }> {
   let before = '';
   for (;;) {
     const page = await listMessages(token, channelId, before ? { before, limit: 100 } : { limit: 100 });
     if (!page.ok) {
-      return undefined;
+      return { ok: false, detail: page.detail };
     }
     const chips = page.page.chips;
     for (let index = chips.length - 1; index >= 0; index -= 1) {
       const n = chips[index].release?.n ?? 0;
       if (n >= 1) {
-        return n;
+        return { ok: true, n };
       }
     }
     if (!page.page.hasMore || !page.page.oldestId || page.page.oldestId === before) {
-      return 0;
+      return { ok: true, n: 0 };
     }
     before = page.page.oldestId;
   }
@@ -232,20 +235,23 @@ export interface DiscordHook {
 
 const HOOK_NAME = 'BetaFix';
 
-export async function loadDiscordFace(token: string, userId: string): Promise<DiscordFace | undefined> {
+export async function loadDiscordFace(
+  token: string,
+  userId: string,
+): Promise<{ face?: DiscordFace; detail: string }> {
   const id = snowflake(userId);
   if (!id) {
-    return undefined;
+    return { detail: 'Discord id не задан' };
   }
-  const body = await discordSend(token, 'GET', `/users/${encodeURIComponent(id)}`);
-  if (!body) {
-    return undefined;
+  const called = await discordCall(token, 'GET', `/users/${encodeURIComponent(id)}`);
+  if (called.status < 200 || called.status >= 300 || !isRecord(called.body)) {
+    return { detail: called.detail || 'профиль не прочитан' };
   }
-  const name = hookName(textOf(body.global_name) || textOf(body.username));
+  const name = hookName(textOf(called.body.global_name) || textOf(called.body.username));
   if (!name) {
-    return undefined;
+    return { detail: 'у профиля Discord нет имени' };
   }
-  return { id, name, avatar: profileAvatar(id, body.avatar) };
+  return { face: { id, name, avatar: profileAvatar(id, called.body.avatar) }, detail: '' };
 }
 
 export async function postAsFace(
@@ -256,31 +262,40 @@ export async function postAsFace(
   known: DiscordHook | undefined,
   threadId = '',
   embed?: DiscordEmbed,
-): Promise<{ ok: true; message: PostedMessage; hook: DiscordHook } | { ok: false; denied: boolean }> {
+): Promise<
+  | { ok: true; message: PostedMessage; hook: DiscordHook }
+  | { ok: false; denied: boolean; detail: string }
+> {
   const text = content.replace(/\r\n/g, '\n');
   const channel = snowflake(channelId);
   const thread = snowflake(threadId);
   if (!text.trim() || !channel || !face.name || !/^https:\/\/\S+$/.test(face.avatar)) {
-    return { ok: false, denied: false };
+    return { ok: false, denied: false, detail: 'пустой текст, канал или аватар' };
   }
   let resolved = await resolveHook(token, channel, known);
   if (!resolved.hook) {
-    return { ok: false, denied: resolved.denied };
+    return { ok: false, denied: resolved.denied, detail: resolved.detail || 'вебхук не найден' };
   }
-  let body = await executeHook(resolved.hook, text, face, thread, embed);
-  if (!body) {
+  let sent = await executeHook(resolved.hook, text, face, thread, embed);
+  if (!sent.body) {
+    const failed = sent.detail;
     resolved = await resolveHook(token, channel, undefined);
     if (!resolved.hook) {
-      return { ok: false, denied: resolved.denied };
+      const retry = resolved.detail || 'вебхук не найден';
+      return {
+        ok: false,
+        denied: resolved.denied,
+        detail: failed && failed !== retry ? `${failed}; ${retry}` : failed || retry,
+      };
     }
-    body = await executeHook(resolved.hook, text, face, thread, embed);
+    sent = await executeHook(resolved.hook, text, face, thread, embed);
   }
-  if (!body) {
-    return { ok: false, denied: false };
+  if (!sent.body) {
+    return { ok: false, denied: false, detail: sent.detail || 'Discord не принял сообщение' };
   }
-  const message = messageFrom(body, channel, face);
+  const message = messageFrom(sent.body, channel, face);
   if (!message) {
-    return { ok: false, denied: false };
+    return { ok: false, denied: false, detail: 'Discord не вернул сообщение' };
   }
   return { ok: true, message, hook: resolved.hook };
 }
@@ -290,10 +305,10 @@ export async function postMessage(
   channelId: string,
   content: string,
   embed?: DiscordEmbed,
-): Promise<{ ok: true; message: PostedMessage } | { ok: false }> {
+): Promise<{ ok: true; message: PostedMessage } | { ok: false; detail: string }> {
   const text = content.replace(/\r\n/g, '\n');
   if (!text.trim() || !snowflake(channelId)) {
-    return { ok: false };
+    return { ok: false, detail: 'пустой текст или канал' };
   }
   const payload: { content: string; embeds?: { title: string; fields: DiscordEmbed['fields'] }[] } = {
     content: text,
@@ -301,26 +316,26 @@ export async function postMessage(
   if (embed) {
     payload.embeds = [{ title: embed.title, fields: embed.fields }];
   }
-  const body = await discordSend(
+  const called = await discordCall(
     token,
     'POST',
     `/channels/${encodeURIComponent(channelId)}/messages`,
     payload,
   );
-  if (!body) {
-    return { ok: false };
+  if (called.status < 200 || called.status >= 300 || !isRecord(called.body)) {
+    return { ok: false, detail: called.detail || 'Discord не принял сообщение' };
   }
-  const id = snowflake(body.id);
+  const id = snowflake(called.body.id);
   if (!id) {
-    return { ok: false };
+    return { ok: false, detail: 'Discord не вернул id сообщения' };
   }
   return {
     ok: true,
     message: {
       id,
-      channelId: snowflake(body.channel_id) || channelId,
-      guildId: snowflake(body.guild_id),
-      chip: asChip(body),
+      channelId: snowflake(called.body.channel_id) || channelId,
+      guildId: snowflake(called.body.guild_id),
+      chip: asChip(called.body),
     },
   };
 }
@@ -330,20 +345,20 @@ export async function startThread(
   channelId: string,
   messageId: string,
   name: string,
-): Promise<{ ok: true; threadId: string } | { ok: false }> {
+): Promise<{ ok: true; threadId: string } | { ok: false; detail: string }> {
   if (!snowflake(channelId) || !snowflake(messageId)) {
-    return { ok: false };
+    return { ok: false, detail: 'канал или сообщение не заданы' };
   }
   const title = name.replace(/[\r\n]/g, ' ').trim().slice(0, 100) || 'Сообщение';
-  const body = await discordSend(
+  const called = await discordCall(
     token,
     'POST',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}/threads`,
     { name: title, auto_archive_duration: 1440 },
   );
-  const threadId = body ? snowflake(body.id) : '';
+  const threadId = isRecord(called.body) ? snowflake(called.body.id) : '';
   if (!threadId) {
-    return { ok: false };
+    return { ok: false, detail: called.detail || 'ветка не создана' };
   }
   await deleteThreadCreated(token, channelId, threadId);
   return { ok: true, threadId };
@@ -1265,6 +1280,110 @@ function threadCreatedMessageId(value: unknown, threadId: string): string {
   return snowflake(row.id);
 }
 
+export function isBetaFixNote(text: string): boolean {
+  return text.split('\n').some((line) => line.trim() === 'beta_fix');
+}
+
+export interface BugMessageProbe {
+  tone: 'error' | 'idea' | 'talk';
+  threadId: string;
+}
+
+/** One bugs-channel message. 404 is found: false. Any other failure is an error. */
+export async function probeBugMessage(
+  token: string,
+  channelId: string,
+  messageId: string,
+): Promise<
+  | { ok: true; found: false }
+  | { ok: true; found: true; probe: BugMessageProbe }
+  | { ok: false; detail: string }
+> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return { ok: true, found: false };
+  }
+  const called = await discordCall(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (called.status === 404) {
+    return { ok: true, found: false };
+  }
+  if (called.status < 200 || called.status >= 300 || !isRecord(called.body)) {
+    return { ok: false, detail: called.detail || 'Discord не отдал сообщение' };
+  }
+  const chip = asChip(called.body);
+  if (!chip) {
+    return { ok: false, detail: 'сообщение не разобрано' };
+  }
+  return { ok: true, found: true, probe: { tone: chip.tone, threadId: chip.threadId } };
+}
+
+/** Walks a thread until a beta_fix note, the end, or the page cap. */
+export async function threadHasBetaFix(
+  token: string,
+  threadId: string,
+): Promise<{ ok: true; state: 'yes' | 'no' | 'unread' } | { ok: false; detail: string }> {
+  if (!snowflake(threadId)) {
+    return { ok: false, detail: 'ветка не задана' };
+  }
+  let before = '';
+  for (let page = 0; page < THREAD_PAGE_CAP; page += 1) {
+    const listed = await listMessages(token, threadId, before ? { before, limit: 100 } : { limit: 100 });
+    if (!listed.ok) {
+      return { ok: false, detail: listed.detail };
+    }
+    if (listed.page.chips.some((chip) => isBetaFixNote(chip.text))) {
+      return { ok: true, state: 'yes' };
+    }
+    if (!listed.page.hasMore || !listed.page.oldestId || listed.page.oldestId === before) {
+      return { ok: true, state: 'no' };
+    }
+    before = listed.page.oldestId;
+  }
+  return { ok: true, state: 'unread' };
+}
+
+export interface ReleaseHit {
+  messageId: string;
+  channelId: string;
+  guildId: string;
+}
+
+/** Every fix_id embed in the release channel. The newest message wins a repeated id. */
+export async function indexReleaseFixes(
+  token: string,
+  channelId: string,
+): Promise<{ ok: true; hits: Map<number, ReleaseHit> } | { ok: false; detail: string }> {
+  if (!snowflake(channelId)) {
+    return { ok: false, detail: 'канал фикса не задан' };
+  }
+  const guildId = await channelGuildId(token, channelId);
+  if (!guildId) {
+    return { ok: false, detail: 'нет guild канала фикса' };
+  }
+  const hits = new Map<number, ReleaseHit>();
+  let before = '';
+  for (;;) {
+    const page = await listMessages(token, channelId, before ? { before, limit: 100 } : { limit: 100 });
+    if (!page.ok) {
+      return { ok: false, detail: page.detail };
+    }
+    const chips = page.page.chips;
+    for (let index = chips.length - 1; index >= 0; index -= 1) {
+      const fixId = chips[index].release?.fixId ?? 0;
+      if (fixId >= 1 && !hits.has(fixId)) {
+        hits.set(fixId, { messageId: chips[index].id, channelId, guildId });
+      }
+    }
+    if (!page.page.hasMore || !page.page.oldestId || page.page.oldestId === before) {
+      return { ok: true, hits };
+    }
+    before = page.page.oldestId;
+  }
+}
+
 export async function messageThreadId(
   token: string,
   channelId: string,
@@ -1358,7 +1477,7 @@ export async function patchReleaseEnabled(
   enabled: boolean,
   known: DiscordHook | undefined,
   webhook: boolean,
-): Promise<boolean> {
+): Promise<DiscordWrite> {
   return patchReleaseBool(token, channelId, messageId, 'enabled', enabled, known, webhook, true);
 }
 
@@ -1370,9 +1489,9 @@ export async function patchReleaseFlag(
   value: boolean,
   known: DiscordHook | undefined,
   webhook: boolean,
-): Promise<boolean> {
+): Promise<DiscordWrite> {
   if (field !== 'release' && field !== 'thanks') {
-    return false;
+    return writeFail('неизвестное поле');
   }
   return patchReleaseBool(token, channelId, messageId, field, value, known, webhook, false);
 }
@@ -1386,32 +1505,38 @@ export async function patchReleaseText(
   platform: 1 | 2 | 3,
   known: DiscordHook | undefined,
   webhook: boolean,
-): Promise<boolean> {
+): Promise<DiscordWrite> {
   const text = content.replace(/\r\n/g, '\n').trim();
   if (!snowflake(channelId) || !snowflake(messageId) || !text) {
-    return false;
+    return writeFail('пустой текст или сообщение');
   }
-  const body = await discordSend(
+  const called = await discordCall(
     token,
     'GET',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
   );
-  const embeds = body ? embedsWithDialog(body.embeds, dialog, platform) : undefined;
+  const embeds = isRecord(called.body) ? embedsWithDialog(called.body.embeds, dialog, platform) : undefined;
   if (!embeds) {
-    return false;
+    return writeFail(called.detail || 'в сообщении нет карточки релиза');
   }
   const payload = { content: text, embeds };
   if (webhook) {
     const resolved = await resolveHook(token, channelId, known);
-    return resolved.hook ? patchWebhookMessage(resolved.hook, messageId, payload) : false;
+    if (!resolved.hook) {
+      return writeFail(hookMiss(resolved));
+    }
+    return patchWebhookMessage(resolved.hook, messageId, payload);
   }
-  const patched = await discordSend(
+  const patched = await discordCall(
     token,
     'PATCH',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
     payload,
   );
-  return patched !== undefined;
+  if (patched.status < 200 || patched.status >= 300) {
+    return writeFail(patched.detail);
+  }
+  return { ok: true };
 }
 
 async function patchReleaseBool(
@@ -1423,37 +1548,45 @@ async function patchReleaseBool(
   known: DiscordHook | undefined,
   webhook: boolean,
   createIfMissing: boolean,
-): Promise<boolean> {
+): Promise<DiscordWrite> {
   if (!snowflake(channelId) || !snowflake(messageId)) {
-    return false;
+    return writeFail('канал или сообщение не заданы');
   }
-  const body = await discordSend(
+  const called = await discordCall(
     token,
     'GET',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
   );
-  const embeds = body ? embedsWithBool(body.embeds, field, value, createIfMissing) : undefined;
+  const embeds = isRecord(called.body)
+    ? embedsWithBool(called.body.embeds, field, value, createIfMissing)
+    : undefined;
   if (!embeds) {
-    return false;
+    return writeFail(called.detail || 'в сообщении нет карточки релиза');
   }
   if (webhook) {
     const resolved = await resolveHook(token, channelId, known);
-    return resolved.hook ? patchWebhookEmbeds(resolved.hook, messageId, embeds) : false;
+    if (!resolved.hook) {
+      return writeFail(hookMiss(resolved));
+    }
+    return patchWebhookEmbeds(resolved.hook, messageId, embeds);
   }
-  const patched = await discordSend(
+  const patched = await discordCall(
     token,
     'PATCH',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
     { embeds },
   );
-  return patched !== undefined;
+  if (patched.status < 200 || patched.status >= 300) {
+    return writeFail(patched.detail);
+  }
+  return { ok: true };
 }
 
 async function patchWebhookEmbeds(
   hook: DiscordHook,
   messageId: string,
   embeds: { title?: string; fields: { name: string; value: string }[] }[],
-): Promise<boolean> {
+): Promise<DiscordWrite> {
   return patchWebhookMessage(hook, messageId, { embeds });
 }
 
@@ -1461,9 +1594,9 @@ async function patchWebhookMessage(
   hook: DiscordHook,
   messageId: string,
   payload: { content?: string; embeds: { title?: string; fields: { name: string; value: string }[] }[] },
-): Promise<boolean> {
+): Promise<DiscordWrite> {
   if (!snowflake(messageId) || !snowflake(hook.id) || !hook.token || /[\r\n\s]/.test(hook.token)) {
-    return false;
+    return writeFail('вебхук не задан');
   }
   try {
     const response = await fetch(
@@ -1475,9 +1608,13 @@ async function patchWebhookMessage(
         signal: AbortSignal.timeout(20_000),
       },
     );
-    return response.status >= 200 && response.status < 300;
-  } catch {
-    return false;
+    const text = await response.text();
+    if (response.status < 200 || response.status >= 300) {
+      return writeFail(callDetail(response.status, text));
+    }
+    return { ok: true };
+  } catch (error) {
+    return writeFail(thrownDetail(error));
   }
 }
 
@@ -1622,16 +1759,19 @@ async function discordSend(
   payload?: unknown,
 ): Promise<Record<string, unknown> | undefined> {
   const called = await discordCall(token, method, path, payload);
-  if (!called || called.status === 204) {
-    return called ? {} : undefined;
+  if (called.status === 204) {
+    return {};
   }
-  if (called.status < 200 || called.status >= 300) {
+  if (called.status < 200 || called.status >= 300 || !isRecord(called.body)) {
     return undefined;
   }
-  if (typeof called.body !== 'object' || called.body === null || Array.isArray(called.body)) {
-    return undefined;
-  }
-  return called.body as Record<string, unknown>;
+  return called.body;
+}
+
+interface DiscordCall {
+  status: number;
+  body: unknown;
+  detail: string;
 }
 
 async function discordCall(
@@ -1639,9 +1779,9 @@ async function discordCall(
   method: 'GET' | 'POST' | 'DELETE' | 'PATCH',
   path: string,
   payload?: unknown,
-): Promise<{ status: number; body: unknown } | undefined> {
+): Promise<DiscordCall> {
   if (!token || /[\r\n]/.test(token)) {
-    return undefined;
+    return { status: 0, body: undefined, detail: 'токен бота не задан' };
   }
   try {
     const response = await fetch(`${API}${path}`, {
@@ -1654,19 +1794,21 @@ async function discordCall(
       signal: AbortSignal.timeout(20_000),
     });
     if (response.status === 204) {
-      return { status: 204, body: {} };
+      return { status: 204, body: {}, detail: '' };
     }
     const text = await response.text();
-    if (!text) {
-      return { status: response.status, body: undefined };
+    let body: unknown;
+    if (text) {
+      try {
+        body = JSON.parse(text) as unknown;
+      } catch {
+        body = undefined;
+      }
     }
-    try {
-      return { status: response.status, body: JSON.parse(text) as unknown };
-    } catch {
-      return { status: response.status, body: undefined };
-    }
-  } catch {
-    return undefined;
+    const detail = response.ok ? '' : callDetail(response.status, text);
+    return { status: response.status, body, detail };
+  } catch (error) {
+    return { status: 0, body: undefined, detail: thrownDetail(error) };
   }
 }
 
@@ -1674,36 +1816,39 @@ async function resolveHook(
   token: string,
   channelId: string,
   known: DiscordHook | undefined,
-): Promise<{ hook?: DiscordHook; denied: boolean }> {
+): Promise<{ hook?: DiscordHook; denied: boolean; detail: string }> {
   if (known && snowflake(known.id) && known.token && !/[\r\n\s]/.test(known.token)) {
-    return { hook: { id: known.id, token: known.token }, denied: false };
+    return { hook: { id: known.id, token: known.token }, denied: false, detail: '' };
   }
   const listed = await discordCall(token, 'GET', `/channels/${encodeURIComponent(channelId)}/webhooks`);
-  if (!listed) {
-    return { denied: false };
+  if (listed.status === 0) {
+    return { denied: false, detail: listed.detail || 'нет ответа' };
   }
   if (listed.status === 401 || listed.status === 403) {
-    return { denied: true };
+    return { denied: true, detail: listed.detail || `HTTP ${listed.status}` };
   }
   if (Array.isArray(listed.body)) {
     for (const item of listed.body) {
       const hook = asHook(item);
       if (hook?.name === HOOK_NAME) {
-        return { hook, denied: false };
+        return { hook, denied: false, detail: '' };
       }
     }
   }
   const created = await discordCall(token, 'POST', `/channels/${encodeURIComponent(channelId)}/webhooks`, {
     name: HOOK_NAME,
   });
-  if (!created) {
-    return { denied: false };
+  if (created.status === 0) {
+    return { denied: false, detail: created.detail || 'нет ответа' };
   }
   if (created.status === 401 || created.status === 403) {
-    return { denied: true };
+    return { denied: true, detail: created.detail || `HTTP ${created.status}` };
   }
   const hook = asHook(created.body);
-  return hook ? { hook, denied: false } : { denied: false };
+  if (!hook) {
+    return { denied: false, detail: created.detail || 'вебхук не создан' };
+  }
+  return { hook, denied: false, detail: '' };
 }
 
 function asHook(value: unknown): (DiscordHook & { name: string }) | undefined {
@@ -1725,7 +1870,7 @@ async function executeHook(
   face: DiscordFace,
   threadId: string,
   embed?: DiscordEmbed,
-): Promise<Record<string, unknown> | undefined> {
+): Promise<{ body?: Record<string, unknown>; detail: string }> {
   const params = new URLSearchParams();
   params.set('wait', 'true');
   if (threadId) {
@@ -1754,16 +1899,25 @@ async function executeHook(
         signal: AbortSignal.timeout(20_000),
       },
     );
+    const text = await response.text();
     if (!response.ok) {
-      return undefined;
+      return { detail: callDetail(response.status, text) };
     }
-    const body: unknown = await response.json();
-    if (typeof body !== 'object' || body === null || Array.isArray(body)) {
-      return undefined;
+    if (!text.trim()) {
+      return { detail: 'пустой ответ Discord' };
     }
-    return body as Record<string, unknown>;
-  } catch {
-    return undefined;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      return { detail: 'ответ не JSON' };
+    }
+    if (!isRecord(parsed)) {
+      return { detail: 'ответ не сообщение' };
+    }
+    return { body: parsed, detail: '' };
+  } catch (error) {
+    return { detail: thrownDetail(error) };
   }
 }
 
@@ -1883,25 +2037,61 @@ function httpErrorDetail(status: number, text: string): string {
   const trimmed = text.trim();
   if (trimmed) {
     try {
-      const parsed = JSON.parse(trimmed) as { message?: unknown };
+      const parsed = JSON.parse(trimmed) as { message?: unknown; code?: unknown };
       if (typeof parsed.message === 'string' && parsed.message.trim()) {
-        return parsed.message.trim();
+        const code = typeof parsed.code === 'number' && parsed.code > 0 ? ` (${parsed.code})` : '';
+        return clipDetail(`${parsed.message.trim()}${code}`);
       }
     } catch {
-      return trimmed.slice(0, 180);
+      return clipDetail(trimmed);
     }
   }
-  return `HTTP ${status}`;
+  return status ? `HTTP ${status}` : 'нет ответа';
+}
+
+function callDetail(status: number, text: string): string {
+  const message = httpErrorDetail(status, text);
+  if (!status || message === `HTTP ${status}` || message.startsWith(`${status} `) || message.startsWith(`${status}:`)) {
+    return message;
+  }
+  return clipDetail(`${status} ${message}`);
 }
 
 function thrownDetail(error: unknown): string {
-  if (error instanceof Error && error.name === 'TimeoutError') {
+  if (error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')) {
     return 'время ожидания истекло';
   }
   if (error instanceof Error && error.message.trim()) {
-    return error.message.trim();
+    return clipDetail(error.message);
   }
   return 'нет ответа';
+}
+
+function clipDetail(value: string): string {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= 240) {
+    return text;
+  }
+  return `${text.slice(0, 239)}…`;
+}
+
+type DiscordWrite = { ok: true } | { ok: false; detail: string };
+
+function writeFail(detail: string): { ok: false; detail: string } {
+  const text = detail.replace(/\s+/g, ' ').trim();
+  return { ok: false, detail: text || 'Discord не принял изменение' };
+}
+
+function hookMiss(resolved: { denied: boolean; detail: string }): string {
+  const reason = resolved.detail.trim() || 'вебхук не найден';
+  if (!resolved.denied) {
+    return reason;
+  }
+  return `нет права управлять вебхуками — ${reason}`;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function asChip(value: unknown): Chip | undefined {
