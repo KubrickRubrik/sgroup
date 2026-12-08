@@ -11,6 +11,10 @@ const SCALE_STEP = 0.1;
 export const POLL_MIN = 10;
 export const POLL_MAX = 60;
 export const POLL_STEP = 5;
+export const PAGE_SIZE_MIN = 1;
+export const PAGE_SIZE_MAX = 100;
+export const PAGE_SIZE_STEP = 1;
+const PAGE_SIZE_DEFAULT = 10;
 
 export interface ProfilePrefs {
   activeProjectId: number | null;
@@ -22,8 +26,14 @@ export interface ProfilePrefs {
   bagsPollSec: number;
   /** How often to read the release-fix Discord channel, seconds. */
   fixesPollSec: number;
-  /** Open profile links in Cursor Simple Browser. Off asks, then opens the system browser. */
+  /** How many Bugs-channel messages one load requests. */
+  bagsPageSize: number;
+  /** How many release-fix messages one load requests. */
+  fixesPageSize: number;
+  /** Open profile links in the IDE browser. Off asks, then opens the system browser. */
   openLinksInCursor: boolean;
+  /** Open Bugs-page task chips in the IDE browser. Off opens the system browser. */
+  openTaskLinksInIde: boolean;
   locks: string[];
   /** Discord display name and avatar for id_discord_profile. Null until the first lookup. */
   discord: DiscordFace | null;
@@ -51,6 +61,7 @@ export interface StoredSession {
 
 export type FontField = 'fontPage' | 'fontChip' | 'fontQuote' | 'fontScale';
 export type PollField = 'bagsPollSec' | 'fixesPollSec';
+export type PageSizeField = 'bagsPageSize' | 'fixesPageSize';
 
 export function defaultPrefs(activeProjectId: number | null = null): ProfilePrefs {
   return {
@@ -61,7 +72,10 @@ export function defaultPrefs(activeProjectId: number | null = null): ProfilePref
     fontScale: 1,
     bagsPollSec: 15,
     fixesPollSec: 30,
+    bagsPageSize: PAGE_SIZE_DEFAULT,
+    fixesPageSize: PAGE_SIZE_DEFAULT,
     openLinksInCursor: true,
+    openTaskLinksInIde: false,
     locks: [],
     discord: null,
   };
@@ -76,7 +90,10 @@ export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
     fontScale: prefs.fontScale,
     bagsPollSec: prefs.bagsPollSec,
     fixesPollSec: prefs.fixesPollSec,
+    bagsPageSize: prefs.bagsPageSize,
+    fixesPageSize: prefs.fixesPageSize,
     openLinksInCursor: prefs.openLinksInCursor,
+    openTaskLinksInIde: prefs.openTaskLinksInIde,
     locks: [...prefs.locks],
     discord: prefs.discord ? { ...prefs.discord } : null,
   };
@@ -90,6 +107,10 @@ export function isPollField(value: string): value is PollField {
   return value === 'bagsPollSec' || value === 'fixesPollSec';
 }
 
+export function isPageSizeField(value: string): value is PageSizeField {
+  return value === 'bagsPageSize' || value === 'fixesPageSize';
+}
+
 /** Discord channel poll interval, seconds. */
 export function snapPollSec(value: number): number {
   if (!Number.isFinite(value)) {
@@ -98,6 +119,16 @@ export function snapPollSec(value: number): number {
   const clamped = Math.min(POLL_MAX, Math.max(POLL_MIN, value));
   const snapped = Math.round(clamped / POLL_STEP) * POLL_STEP;
   return Math.min(POLL_MAX, Math.max(POLL_MIN, snapped));
+}
+
+/** Messages requested from Discord in one load. */
+export function snapPageSize(value: number): number {
+  if (!Number.isFinite(value)) {
+    return PAGE_SIZE_DEFAULT;
+  }
+  const clamped = Math.min(PAGE_SIZE_MAX, Math.max(PAGE_SIZE_MIN, value));
+  const snapped = Math.round(clamped / PAGE_SIZE_STEP) * PAGE_SIZE_STEP;
+  return Math.min(PAGE_SIZE_MAX, Math.max(PAGE_SIZE_MIN, snapped));
 }
 
 export function applyFont(prefs: ProfilePrefs, field: FontField, value: number): ProfilePrefs {
@@ -251,7 +282,10 @@ function normalizePrefs(value: unknown): ProfilePrefs {
     fontScale: snap(asNum(row.fontScale, base.fontScale), SCALE_MIN, SCALE_MAX, SCALE_STEP),
     bagsPollSec: snapPollSec(asNum(row.bagsPollSec, base.bagsPollSec)),
     fixesPollSec: snapPollSec(asNum(row.fixesPollSec, base.fixesPollSec)),
+    bagsPageSize: snapPageSize(asNum(row.bagsPageSize, base.bagsPageSize)),
+    fixesPageSize: snapPageSize(asNum(row.fixesPageSize, base.fixesPageSize)),
     openLinksInCursor: asBool(row.openLinksInCursor, base.openLinksInCursor),
+    openTaskLinksInIde: asBool(row.openTaskLinksInIde, base.openTaskLinksInIde),
     locks: asLocks(row.locks),
     discord: readFace(row.discord),
   };

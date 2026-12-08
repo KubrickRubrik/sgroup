@@ -1284,6 +1284,50 @@ export function isBetaFixNote(text: string): boolean {
   return text.split('\n').some((line) => line.trim() === 'beta_fix');
 }
 
+export function isBetaTaskNote(text: string): boolean {
+  return text.split('\n').some((line) => line.trim() === 'beta_task');
+}
+
+export function betaTaskUrl(text: string): string {
+  const match = text.match(/\[задачу\]\((https?:\/\/[^)\s]+)\)/i);
+  return match?.[1] ?? '';
+}
+
+/** http(s) only, no spaces and no ")" so the markdown link stays one token. */
+export function isTaskUrl(url: string): boolean {
+  return /^https?:\/\/\S+$/i.test(url) && !url.includes(')');
+}
+
+export function taskNote(url: string): string {
+  return `beta_task\nСсылка на [задачу](${url})`;
+}
+
+export async function readThreadText(
+  token: string,
+  threadId: string,
+  messageId: string,
+): Promise<{ ok: true; text: string } | { ok: false; missing: boolean; detail: string }> {
+  if (!snowflake(threadId) || !snowflake(messageId)) {
+    return { ok: false, missing: true, detail: '' };
+  }
+  const called = await discordCall(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (called.status === 404) {
+    return { ok: false, missing: true, detail: called.detail };
+  }
+  if (called.status < 200 || called.status >= 300) {
+    return { ok: false, missing: false, detail: called.detail || 'не удалось прочитать сообщение' };
+  }
+  const reply = asReply(called.body);
+  if (!reply) {
+    return { ok: false, missing: true, detail: '' };
+  }
+  return { ok: true, text: reply.text };
+}
+
 export interface BugMessageProbe {
   tone: 'error' | 'idea' | 'talk';
   threadId: string;
@@ -1539,6 +1583,70 @@ export async function patchReleaseText(
   return { ok: true };
 }
 
+export async function patchThreadNote(
+  token: string,
+  parentChannelId: string,
+  threadId: string,
+  messageId: string,
+  content: string,
+  known: DiscordHook | undefined,
+  webhook: boolean,
+): Promise<{ ok: true; hook?: DiscordHook } | { ok: false; detail: string }> {
+  const text = content.replace(/\r\n/g, '\n').trim();
+  if (!snowflake(threadId) || !snowflake(messageId) || !text) {
+    return writeFail('пустой текст или сообщение');
+  }
+  if (!webhook) {
+    const patched = await discordCall(
+      token,
+      'PATCH',
+      `/channels/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
+      { content: text },
+    );
+    if (patched.status < 200 || patched.status >= 300) {
+      return writeFail(patched.detail || 'Discord не принял изменение');
+    }
+    return { ok: true };
+  }
+  if (!snowflake(parentChannelId)) {
+    return writeFail('канал не задан');
+  }
+  const resolved = await resolveHook(token, parentChannelId, known);
+  if (!resolved.hook) {
+    return writeFail(hookMiss(resolved));
+  }
+  const patched = await patchWebhookContent(resolved.hook, messageId, threadId, text);
+  if (!patched.ok) {
+    return patched;
+  }
+  return { ok: true, hook: resolved.hook };
+}
+
+export async function deleteThreadNote(
+  token: string,
+  parentChannelId: string,
+  threadId: string,
+  messageId: string,
+  known: DiscordHook | undefined,
+): Promise<{ ok: true; hook?: DiscordHook } | { ok: false; detail: string }> {
+  if (!snowflake(threadId) || !snowflake(messageId)) {
+    return writeFail('канал или сообщение не заданы');
+  }
+  const hook = await findStoredHook(token, parentChannelId, known);
+  if (hook) {
+    const dropped = await deleteWebhookMessage(hook, messageId, threadId);
+    if (dropped.ok) {
+      return { ok: true, hook };
+    }
+    const called = await botDeleteMessage(token, threadId, messageId);
+    if (called.ok) {
+      return { ok: true, hook };
+    }
+    return writeFail(dropped.detail || called.detail);
+  }
+  return botDeleteMessage(token, threadId, messageId);
+}
+
 async function patchReleaseBool(
   token: string,
   channelId: string,
@@ -1616,6 +1724,94 @@ async function patchWebhookMessage(
   } catch (error) {
     return writeFail(thrownDetail(error));
   }
+}
+
+async function patchWebhookContent(
+  hook: DiscordHook,
+  messageId: string,
+  threadId: string,
+  content: string,
+): Promise<DiscordWrite> {
+  return webhookThreadMessage(hook, messageId, threadId, 'PATCH', { content });
+}
+
+async function deleteWebhookMessage(
+  hook: DiscordHook,
+  messageId: string,
+  threadId: string,
+): Promise<DiscordWrite> {
+  return webhookThreadMessage(hook, messageId, threadId, 'DELETE');
+}
+
+async function webhookThreadMessage(
+  hook: DiscordHook,
+  messageId: string,
+  threadId: string,
+  method: 'PATCH' | 'DELETE',
+  payload?: { content: string },
+): Promise<DiscordWrite> {
+  if (!snowflake(messageId) || !snowflake(threadId) || !snowflake(hook.id) || !hook.token || /[\r\n\s]/.test(hook.token)) {
+    return writeFail('вебхук не задан');
+  }
+  const params = new URLSearchParams();
+  params.set('thread_id', threadId);
+  try {
+    const response = await fetch(
+      `${API}/webhooks/${encodeURIComponent(hook.id)}/${encodeURIComponent(hook.token)}/messages/${encodeURIComponent(messageId)}?${params.toString()}`,
+      {
+        method,
+        headers: payload ? { 'Content-Type': 'application/json' } : undefined,
+        body: payload ? JSON.stringify(payload) : undefined,
+        signal: AbortSignal.timeout(20_000),
+      },
+    );
+    if (response.status === 204 || (response.status >= 200 && response.status < 300)) {
+      return { ok: true };
+    }
+    if (method === 'DELETE' && response.status === 404) {
+      return { ok: true };
+    }
+    const text = await response.text();
+    return writeFail(callDetail(response.status, text));
+  } catch (error) {
+    return writeFail(thrownDetail(error));
+  }
+}
+
+async function findStoredHook(
+  token: string,
+  channelId: string,
+  known: DiscordHook | undefined,
+): Promise<DiscordHook | undefined> {
+  if (known && snowflake(known.id) && known.token && !/[\r\n\s]/.test(known.token)) {
+    return { id: known.id, token: known.token };
+  }
+  if (!token || !snowflake(channelId)) {
+    return undefined;
+  }
+  const listed = await discordCall(token, 'GET', `/channels/${encodeURIComponent(channelId)}/webhooks`);
+  if (!Array.isArray(listed.body)) {
+    return undefined;
+  }
+  for (const item of listed.body) {
+    const hook = asHook(item);
+    if (hook?.name === HOOK_NAME) {
+      return { id: hook.id, token: hook.token };
+    }
+  }
+  return undefined;
+}
+
+async function botDeleteMessage(token: string, threadId: string, messageId: string): Promise<DiscordWrite> {
+  const called = await discordCall(
+    token,
+    'DELETE',
+    `/channels/${encodeURIComponent(threadId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (called.status === 200 || called.status === 204 || called.status === 404) {
+    return { ok: true };
+  }
+  return writeFail(called.detail || 'не удалось удалить сообщение');
 }
 
 function embedsWithDialog(

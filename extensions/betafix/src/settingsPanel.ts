@@ -2,11 +2,16 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import {
   isFontField,
+  isPageSizeField,
   isPollField,
+  PAGE_SIZE_MAX,
+  PAGE_SIZE_MIN,
+  PAGE_SIZE_STEP,
   POLL_MAX,
   POLL_MIN,
   POLL_STEP,
   type FontField,
+  type PageSizeField,
   type PollField,
   type ProfilePrefs,
 } from './config';
@@ -16,6 +21,19 @@ const FIELDS: { field: FontField; label: string; min: string; max: string; step:
   { field: 'fontChip', label: 'Текст чипа', min: '0.6', max: '2', step: '0.05' },
   { field: 'fontQuote', label: 'Текст пользователя', min: '0.6', max: '2', step: '0.05' },
   { field: 'fontScale', label: 'Множитель', min: '1', max: '5', step: '0.1' },
+];
+
+const LOADS: { field: PageSizeField; label: string; note: string }[] = [
+  {
+    field: 'bagsPageSize',
+    label: 'Грузить за запрос, Баги',
+    note: 'Сколько сообщений канала Баги запрашивать за один раз (1–100).',
+  },
+  {
+    field: 'fixesPageSize',
+    label: 'Грузить за запрос, Релизный фикс',
+    note: 'Сколько сообщений канала Релизный фикс запрашивать за один раз (1–100).',
+  },
 ];
 
 const POLLS: { field: PollField; label: string; note: string }[] = [
@@ -40,6 +58,8 @@ export class BetaSettings implements vscode.Disposable {
     private readonly onChange: (field: FontField, value: number) => void,
     private readonly onPoll: (field: PollField, value: number) => void,
     private readonly onOpenLinks: (value: boolean) => void,
+    private readonly onPageSize: (field: PageSizeField, value: number) => void,
+    private readonly onOpenTaskLinks: (value: boolean) => void,
   ) {}
 
   open(prefs: ProfilePrefs): void {
@@ -80,7 +100,10 @@ export class BetaSettings implements vscode.Disposable {
       fontScale: prefs.fontScale,
       bagsPollSec: prefs.bagsPollSec,
       fixesPollSec: prefs.fixesPollSec,
+      bagsPageSize: prefs.bagsPageSize,
+      fixesPageSize: prefs.fixesPageSize,
       openLinksInCursor: prefs.openLinksInCursor,
+      openTaskLinksInIde: prefs.openTaskLinksInIde,
     });
   }
 
@@ -110,8 +133,21 @@ export class BetaSettings implements vscode.Disposable {
       this.onPoll(row.field, row.value);
       return;
     }
+    if (
+      row.type === 'setPageSize' &&
+      typeof row.field === 'string' &&
+      isPageSizeField(row.field) &&
+      typeof row.value === 'number'
+    ) {
+      this.onPageSize(row.field, row.value);
+      return;
+    }
     if (row.type === 'setOpenLinksInCursor' && typeof row.value === 'boolean') {
       this.onOpenLinks(row.value);
+      return;
+    }
+    if (row.type === 'setOpenTaskLinksInIde' && typeof row.value === 'boolean') {
+      this.onOpenTaskLinks(row.value);
     }
   }
 }
@@ -129,6 +165,14 @@ function html(): string {
     (field) => `<div class="row">
         <label for="${field.field}">${field.label}</label>
         <input id="${field.field}" type="range" min="${POLL_MIN}" max="${POLL_MAX}" step="${POLL_STEP}">
+        <span class="value" data-for="${field.field}"></span>
+      </div>
+      <p class="note">${field.note}</p>`,
+  ).join('');
+  const loads = LOADS.map(
+    (field) => `<div class="row">
+        <label for="${field.field}">${field.label}</label>
+        <input id="${field.field}" type="range" min="${PAGE_SIZE_MIN}" max="${PAGE_SIZE_MAX}" step="${PAGE_SIZE_STEP}">
         <span class="value" data-for="${field.field}"></span>
       </div>
       <p class="note">${field.note}</p>`,
@@ -204,15 +248,21 @@ function html(): string {
     <section>
       <h2>Каналы Discord</h2>
       ${polls}
+      ${loads}
     </section>
     <section>
       <h2>Шрифт</h2>
       ${rows}
     </section>
     <div class="row">
-      <label for="openLinksInCursor">Открывать ссылку в Cursor</label>
+      <label for="openLinksInCursor">Открывать ссылку в IDE</label>
       <input id="openLinksInCursor" type="checkbox" checked>
       <span class="value" data-for="openLinksInCursor">вкл</span>
+    </div>
+    <div class="row">
+      <label for="openTaskLinksInIde">Открывать ссылки задач в IDE</label>
+      <input id="openTaskLinksInIde" type="checkbox">
+      <span class="value" data-for="openTaskLinksInIde">выкл</span>
     </div>
   </main>
   <div id="bar" class="bf-overlay" hidden><div id="thumb" class="bf-overlay-thumb"></div></div>
@@ -220,6 +270,7 @@ function html(): string {
     const vscode = acquireVsCodeApi();
     const fields = ['fontPage', 'fontChip', 'fontQuote', 'fontScale'];
     const polls = ['bagsPollSec', 'fixesPollSec'];
+    const loads = ['bagsPageSize', 'fixesPageSize'];
     const scroll = document.scrollingElement || document.documentElement;
     const bar = document.getElementById('bar');
     const thumb = document.getElementById('thumb');
@@ -227,15 +278,18 @@ function html(): string {
 
     function label(field, value) {
       if (polls.indexOf(field) >= 0) return Math.round(Number(value)) + ' с';
+      if (loads.indexOf(field) >= 0) return String(Math.round(Number(value)));
       if (field === 'fontScale') return Number(value).toFixed(1) + '×';
       return Number(value).toFixed(2);
     }
 
     const openLinks = document.getElementById('openLinksInCursor');
     const openLinksLabel = document.querySelector('[data-for="openLinksInCursor"]');
+    const openTaskLinks = document.getElementById('openTaskLinksInIde');
+    const openTaskLinksLabel = document.querySelector('[data-for="openTaskLinksInIde"]');
 
     function paint(fonts) {
-      fields.concat(polls).forEach((field) => {
+      fields.concat(polls, loads).forEach((field) => {
         const input = document.getElementById(field);
         const value = document.querySelector('[data-for="' + field + '"]');
         const next = fonts[field];
@@ -246,6 +300,10 @@ function html(): string {
       if (typeof fonts.openLinksInCursor === 'boolean' && openLinks) {
         openLinks.checked = fonts.openLinksInCursor;
         if (openLinksLabel) openLinksLabel.textContent = fonts.openLinksInCursor ? 'вкл' : 'выкл';
+      }
+      if (typeof fonts.openTaskLinksInIde === 'boolean' && openTaskLinks) {
+        openTaskLinks.checked = fonts.openTaskLinksInIde;
+        if (openTaskLinksLabel) openTaskLinksLabel.textContent = fonts.openTaskLinksInIde ? 'вкл' : 'выкл';
       }
     }
 
@@ -282,9 +340,23 @@ function html(): string {
       });
     });
 
+    loads.forEach((field) => {
+      const input = document.getElementById(field);
+      input.addEventListener('input', () => {
+        const value = document.querySelector('[data-for="' + field + '"]');
+        if (value) value.textContent = label(field, Number(input.value));
+        vscode.postMessage({ type: 'setPageSize', field: field, value: Number(input.value) });
+      });
+    });
+
     openLinks.addEventListener('change', () => {
       if (openLinksLabel) openLinksLabel.textContent = openLinks.checked ? 'вкл' : 'выкл';
       vscode.postMessage({ type: 'setOpenLinksInCursor', value: openLinks.checked });
+    });
+
+    openTaskLinks.addEventListener('change', () => {
+      if (openTaskLinksLabel) openTaskLinksLabel.textContent = openTaskLinks.checked ? 'вкл' : 'выкл';
+      vscode.postMessage({ type: 'setOpenTaskLinksInIde', value: openTaskLinks.checked });
     });
 
     window.addEventListener('message', (event) => {

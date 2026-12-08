@@ -102,6 +102,16 @@
   const fixSend = document.getElementById('bf-fix-send');
   const fixMenu = document.getElementById('bf-fix-menu');
   const fixMenuEdit = document.getElementById('bf-fix-menu-edit');
+  const taskMenu = document.getElementById('bf-task-menu');
+  const taskMenuLink = document.getElementById('bf-task-menu-link');
+  const taskMenuEdit = document.getElementById('bf-task-menu-edit');
+  const taskMenuDelete = document.getElementById('bf-task-menu-delete');
+  const taskPanel = document.getElementById('bf-task-panel');
+  const taskInput = document.getElementById('bf-task-input');
+  const taskSave = document.getElementById('bf-task-save');
+  const taskConfirm = document.getElementById('bf-task-confirm');
+  const taskConfirmYes = document.getElementById('bf-task-confirm-yes');
+  const taskConfirmNo = document.getElementById('bf-task-confirm-no');
 
   const GLYPH =
     'M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z';
@@ -118,6 +128,12 @@
     'M11.6734 7.2221C10.7974 7.2221 9.44138 6.2261 8.01338 6.2621C6.12938 6.2861 4.40138 7.35409 3.42938 9.04609C1.47338 12.4421 2.92538 17.4581 4.83338 20.2181C5.76938 21.5621 6.87338 23.0741 8.33738 23.0261C9.74138 22.9661 10.2694 22.1141 11.9734 22.1141C13.6654 22.1141 14.1454 23.0261 15.6334 22.9901C17.1454 22.9661 18.1054 21.6221 19.0294 20.2661C20.0974 18.7061 20.5414 17.1941 20.5654 17.1101C20.5294 17.0981 17.6254 15.9821 17.5894 12.6221C17.5654 9.81409 19.8814 8.4701 19.9894 8.4101C18.6694 6.4781 16.6414 6.2621 15.9334 6.2141C14.0854 6.0701 12.5374 7.2221 11.6734 7.2221ZM14.7934 4.3901C15.5734 3.4541 16.0894 2.1461 15.9454 0.850098C14.8294 0.898098 13.4854 1.5941 12.6814 2.5301C11.9614 3.3581 11.3374 4.6901 11.5054 5.9621C12.7414 6.0581 14.0134 5.3261 14.7934 4.3901Z';
   mountOsFilter(filterAndroid, 'android');
   mountOsFilter(filterIos, 'ios');
+  /** Path from extensions/syn3/assets/code-s-slash-fill.svg — task chip avatar. */
+  const CODE_SLASH =
+    'M24 12L18.3431 17.6569L16.9289 16.2426L21.1716 12L16.9289 7.75736L18.3431 6.34315L24 12ZM2.82843 12L7.07107 16.2426L5.65685 17.6569L0 12L5.65685 6.34315L7.07107 7.75736L2.82843 12ZM9.78845 21H7.66009L14.2116 3H16.3399L9.78845 21Z';
+  /** Path from extensions/syn3/assets/checkbox-multiple-blank-line.svg — copy task link. */
+  const COPY_LINK =
+    'M6.99979 7V3C6.99979 2.44772 7.4475 2 7.99979 2H20.9998C21.5521 2 21.9998 2.44772 21.9998 3V16C21.9998 16.5523 21.5521 17 20.9998 17H17V20.9925C17 21.5489 16.551 22 15.9925 22H3.00728C2.45086 22 2 21.5511 2 20.9925L2.00276 8.00748C2.00288 7.45107 2.4518 7 3.01025 7H6.99979ZM8.99979 7H15.9927C16.549 7 17 7.44892 17 8.00748V15H19.9998V4H8.99979V7ZM4.00255 9L4.00021 20H15V9H4.00255Z';
   /** Path from extensions/syn3/assets/like-fill.svg — thanks flag. */
   const LIKE_FILL =
     'M2 8.99997H5V21H2C1.44772 21 1 20.5523 1 20V9.99997C1 9.44769 1.44772 8.99997 2 8.99997ZM7.29289 7.70708L13.6934 1.30661C13.8693 1.13066 14.1479 1.11087 14.3469 1.26016L15.1995 1.8996C15.6842 2.26312 15.9026 2.88253 15.7531 3.46966L14.5998 7.99997H21C22.1046 7.99997 23 8.8954 23 9.99997V12.1043C23 12.3656 22.9488 12.6243 22.8494 12.8658L19.755 20.3807C19.6007 20.7554 19.2355 21 18.8303 21H8C7.44772 21 7 20.5523 7 20V8.41419C7 8.14897 7.10536 7.89462 7.29289 7.70708Z';
@@ -135,6 +151,13 @@
   let anchored = false;
   let sessionOn = false;
   let page = 'bags';
+  let bagsPageSize = 10;
+  let fixesPageSize = 10;
+  let pageLoadPanel = null;
+  let pageLoadTitle = null;
+  let pageLoadRange = null;
+  let pageLoadValue = null;
+  let pageLoadFor = '';
   let bagsBody = 'boot';
   let showErrors = true;
   let showIdeas = true;
@@ -171,6 +194,13 @@
   let talkBusy = false;
   let fixEditBusy = false;
   let fixEditId = '';
+  let taskBusy = false;
+  let taskTicket = 0;
+  let taskParentId = '';
+  let taskReplyId = '';
+  let taskAnchor = null;
+  let taskX = 0;
+  let taskY = 0;
   let fixEditSavedDialog = '';
   const releaseById = new Map();
   let pendingFlash = '';
@@ -397,7 +427,7 @@
       if (row.closest('.fix-thread')) {
         return;
       }
-      row.hidden = !showMessages && !row.classList.contains('is-fix');
+      row.hidden = !showMessages && !row.classList.contains('is-fix') && !row.classList.contains('is-task');
     });
     chips.querySelectorAll('.replies').forEach((box) => layoutElbows(box));
     syncDayMarks(chips);
@@ -857,6 +887,9 @@
     if (node.classList.contains('is-fix')) {
       return '#6ebea0';
     }
+    if (node.classList.contains('is-task')) {
+      return '#7eb0ea';
+    }
     if (node.classList.contains('report') || node.classList.contains('is-error')) {
       return '#f2554a';
     }
@@ -948,8 +981,9 @@
       const hasStamp = !!node.querySelector(':scope > .body > .stamp');
       const half = node.classList.contains('is-day')
         ? 11
-        : node.classList.contains('report') ||
+        :         node.classList.contains('report') ||
             node.classList.contains('is-fix') ||
+            node.classList.contains('is-task') ||
             node.classList.contains('is-release')
           ? 18
           : 11;
@@ -1364,6 +1398,14 @@
       chevron.append(caretIcon());
       pill.append(chevron);
     }
+    pill.addEventListener('contextmenu', (event) => {
+      if (!(canWriteMessage || canWriteFix)) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      openTaskMenu(event.clientX, event.clientY, 'pill', chip.id, '', '', pill);
+    });
     if (openable || pill.querySelector('.pill-profile, .pill-id')) {
       pill.addEventListener('click', (event) => {
         if (event.target instanceof Element && event.target.closest('.pill-id')) {
@@ -1555,6 +1597,19 @@
         line.append(chatButton(reply.id, 'talk'));
       }
       main.append(line);
+    } else if (isBetaTask(reply.text)) {
+      row.classList.add('is-task');
+      const line = document.createElement('div');
+      line.className = 'chip-row';
+      line.append(taskChip(reply));
+      const taskUrl = betaTaskUrl(reply.text);
+      if (taskUrl) {
+        line.append(taskCopyButton(taskUrl));
+      }
+      if (channel) {
+        line.append(chatButton(reply.id, 'talk'));
+      }
+      main.append(line);
     } else {
       const head = document.createElement('div');
       head.className = 'talk-head';
@@ -1590,13 +1645,29 @@
   }
 
   function replyShown(reply) {
-    return showMessages || isBetaFix(reply.text);
+    return showMessages || isBetaFix(reply.text) || isBetaTask(reply.text);
   }
 
   function isBetaFix(text) {
     return String(text || '')
       .split('\n')
       .some((line) => line.trim() === 'beta_fix');
+  }
+
+  function isBetaTask(text) {
+    return String(text || '')
+      .split('\n')
+      .some((line) => line.trim() === 'beta_task');
+  }
+
+  function betaTaskUrl(text) {
+    const match = String(text || '').match(/\[задачу\]\((https?:\/\/[^)\s]+)\)/i);
+    return match ? match[1] : '';
+  }
+
+  function isTaskUrl(value) {
+    const url = String(value || '').trim();
+    return /^https?:\/\/\S+$/i.test(url) && !url.includes(')');
   }
 
   function betaFixUrl(text) {
@@ -1637,6 +1708,265 @@
       onFixClick(button);
     });
     return button;
+  }
+
+  function taskIcon() {
+    const icon = svg('0 0 24 24', '14', '14');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', CODE_SLASH);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    return icon;
+  }
+
+  function taskChip(reply) {
+    const url = betaTaskUrl(reply.text);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'talk-task';
+    button.dataset.url = url;
+    const plate = document.createElement('span');
+    plate.className = 'talk-task-plate';
+    plate.append(taskIcon());
+    const label = document.createElement('span');
+    label.className = 'talk-task-label';
+    label.textContent = 'задача';
+    const face = document.createElement('span');
+    face.className = 'talk-task-face';
+    face.append(avatarNode(reply.avatar));
+    const name = document.createElement('span');
+    name.className = 'talk-task-name';
+    name.textContent = reply.name || '—';
+    face.append(name);
+    button.append(plate, label, face);
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!url) {
+        return;
+      }
+      vscode.postMessage({ type: 'openTaskLink', url: url });
+    });
+    button.addEventListener('contextmenu', (event) => {
+      if (!(canWriteMessage || canWriteFix)) {
+        return;
+      }
+      const report = button.closest('.report');
+      const parentId = report ? report.dataset.id || '' : '';
+      if (!parentId) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      openTaskMenu(event.clientX, event.clientY, 'task', parentId, reply.id, url, button);
+    });
+    return button;
+  }
+
+  function taskCopyButton(url) {
+    const button = iconButton('bf-chat bf-task-copy', 'Копировать ссылку', COPY_LINK, '16');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      vscode.postMessage({ type: 'clipboardWrite', text: url, kind: 'link' });
+    });
+    return button;
+  }
+
+  function placeFixed(node, x, y) {
+    node.hidden = false;
+    node.style.left = '0px';
+    node.style.top = '0px';
+    const rect = node.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    node.style.left = left + 'px';
+    node.style.top = top + 'px';
+  }
+
+  function placeNear(node, anchor, x, y) {
+    if (anchor && anchor.isConnected) {
+      const box = anchor.getBoundingClientRect();
+      placeFixed(node, box.left, box.bottom + 6);
+      return;
+    }
+    placeFixed(node, x, y);
+  }
+
+  function bumpTask() {
+    taskTicket += 1;
+    taskBusy = false;
+    return taskTicket;
+  }
+
+  function closeTaskMenu() {
+    if (!taskMenu) {
+      return;
+    }
+    taskMenu.hidden = true;
+  }
+
+  function closeTaskPanel() {
+    bumpTask();
+    taskParentId = '';
+    taskReplyId = '';
+    if (taskPanel) {
+      taskPanel.hidden = true;
+    }
+    if (taskInput) {
+      taskInput.value = '';
+    }
+    syncTaskSave();
+  }
+
+  function closeTaskConfirm() {
+    bumpTask();
+    if (taskConfirm) {
+      taskConfirm.hidden = true;
+    }
+    syncTaskConfirm();
+  }
+
+  function syncTaskSave() {
+    if (!taskSave || !taskInput) {
+      return;
+    }
+    taskSave.disabled = taskBusy || !isTaskUrl(taskInput.value);
+    taskInput.disabled = taskBusy;
+  }
+
+  function syncTaskConfirm() {
+    if (taskConfirmYes) {
+      taskConfirmYes.disabled = taskBusy;
+    }
+    if (taskConfirmNo) {
+      taskConfirmNo.disabled = taskBusy;
+    }
+  }
+
+  function openTaskMenu(x, y, mode, parentId, replyId, url, anchor) {
+    if (!(canWriteMessage || canWriteFix) || taskBusy || !taskMenu) {
+      return;
+    }
+    if (taskPanel) {
+      taskPanel.hidden = true;
+    }
+    if (taskConfirm) {
+      taskConfirm.hidden = true;
+    }
+    if (taskInput) {
+      taskInput.value = '';
+    }
+    bumpTask();
+    taskAnchor = anchor || null;
+    taskX = x;
+    taskY = y;
+    taskParentId = parentId;
+    taskReplyId = replyId || '';
+    if (taskMenuLink) {
+      taskMenuLink.hidden = mode !== 'pill';
+    }
+    if (taskMenuEdit) {
+      taskMenuEdit.hidden = mode !== 'task';
+    }
+    if (taskMenuDelete) {
+      taskMenuDelete.hidden = mode !== 'task';
+    }
+    taskMenu.dataset.url = url || '';
+    placeFixed(taskMenu, x, y);
+  }
+
+  function openTaskPanel(anchor) {
+    if (!taskPanel || !taskInput) {
+      return;
+    }
+    const parentId = taskParentId;
+    const replyId = taskReplyId;
+    const url = taskMenu ? taskMenu.dataset.url || '' : '';
+    closeTaskMenu();
+    if (taskConfirm) {
+      taskConfirm.hidden = true;
+    }
+    bumpTask();
+    taskParentId = parentId;
+    taskReplyId = replyId;
+    taskInput.value = url;
+    placeNear(taskPanel, anchor || taskAnchor, taskX, taskY);
+    syncTaskSave();
+    taskInput.focus();
+  }
+
+  function openTaskConfirm() {
+    if (!taskConfirm) {
+      return;
+    }
+    const parentId = taskParentId;
+    const replyId = taskReplyId;
+    closeTaskMenu();
+    if (taskPanel) {
+      taskPanel.hidden = true;
+    }
+    bumpTask();
+    taskParentId = parentId;
+    taskReplyId = replyId;
+    placeNear(taskConfirm, taskAnchor, taskX, taskY);
+    syncTaskConfirm();
+  }
+
+  function submitTask() {
+    if (taskBusy || !taskInput || !isTaskUrl(taskInput.value) || !taskParentId) {
+      return;
+    }
+    taskBusy = true;
+    syncTaskSave();
+    vscode.postMessage({
+      type: 'saveTaskLink',
+      parentId: taskParentId,
+      replyId: taskReplyId,
+      url: taskInput.value.trim(),
+      ticket: taskTicket,
+    });
+  }
+
+  function submitTaskDelete() {
+    if (taskBusy || !taskParentId || !taskReplyId) {
+      return;
+    }
+    taskBusy = true;
+    syncTaskConfirm();
+    vscode.postMessage({
+      type: 'deleteTaskLink',
+      parentId: taskParentId,
+      replyId: taskReplyId,
+      ticket: taskTicket,
+    });
+  }
+
+  function onTaskResult(message) {
+    const notice = typeof message.notice === 'string' ? message.notice : '';
+    if (notice) {
+      showNotice(notice, 'error');
+    }
+    if (message.ticket !== taskTicket) {
+      return;
+    }
+    taskBusy = false;
+    if (message.accepted === true) {
+      taskParentId = '';
+      taskReplyId = '';
+      if (taskPanel) {
+        taskPanel.hidden = true;
+      }
+      if (taskInput) {
+        taskInput.value = '';
+      }
+      if (taskConfirm) {
+        taskConfirm.hidden = true;
+      }
+      bumpTask();
+    }
+    syncTaskSave();
+    syncTaskConfirm();
   }
 
   function onFixClick(button) {
@@ -3786,6 +4116,7 @@
       draftIos = showIos;
     }
     applyFonts(message.fonts);
+    applyPageSizes(message);
     renderProfiles();
     renderProjects();
     applyLocks();
@@ -3965,12 +4296,42 @@
     if (fixMenu && !fixMenu.hidden && !fixMenu.contains(target)) {
       closeFixMenu();
     }
+    const inTaskMenu = taskMenu && taskMenu.contains(target);
+    if (taskMenu && !taskMenu.hidden && !inTaskMenu) {
+      closeTaskMenu();
+    }
+    if (taskPanel && !taskPanel.hidden && !taskPanel.contains(target) && !inTaskMenu) {
+      closeTaskPanel();
+    }
+    if (taskConfirm && !taskConfirm.hidden && !taskConfirm.contains(target) && !inTaskMenu) {
+      closeTaskConfirm();
+    }
+    if (pageLoadPanel && !pageLoadPanel.hidden && !pageLoadPanel.contains(target)) {
+      closePageLoad();
+    }
   });
 
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && fixMenu && !fixMenu.hidden) {
-      closeFixMenu();
+    if (event.key !== 'Escape') {
+      return;
     }
+    if (taskPanel && !taskPanel.hidden) {
+      closeTaskPanel();
+      return;
+    }
+    if (taskConfirm && !taskConfirm.hidden) {
+      closeTaskConfirm();
+      return;
+    }
+    if (taskMenu && !taskMenu.hidden) {
+      closeTaskMenu();
+      return;
+    }
+    if (fixMenu && !fixMenu.hidden) {
+      closeFixMenu();
+      return;
+    }
+    closePageLoad();
   });
 
   const PAGES = ['bags', 'fixes'];
@@ -4291,6 +4652,115 @@
     selectPage('fixes');
   });
 
+  pageBags.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    openPageLoad('bags', pageBags);
+  });
+
+  pageFixes.addEventListener('dblclick', (event) => {
+    event.preventDefault();
+    openPageLoad('fixes', pageFixes);
+  });
+
+  function clampPageLoad(raw) {
+    const parsed = Math.round(Number(raw));
+    if (!Number.isFinite(parsed)) {
+      return 10;
+    }
+    return Math.min(100, Math.max(1, parsed));
+  }
+
+  function pageLoadCount(which) {
+    return which === 'fixes' ? fixesPageSize : bagsPageSize;
+  }
+
+  function ensurePageLoad() {
+    if (pageLoadPanel) {
+      return;
+    }
+    const panel = document.createElement('div');
+    panel.id = 'page-load-panel';
+    panel.className = 'bf-page-load';
+    panel.hidden = true;
+    panel.setAttribute('role', 'dialog');
+    const title = document.createElement('div');
+    title.className = 'bf-page-load-title';
+    const label = document.createElement('label');
+    label.className = 'bf-page-load-label';
+    label.htmlFor = 'page-load-range';
+    label.textContent = 'Грузить за запрос';
+    const row = document.createElement('div');
+    row.className = 'bf-page-load-row';
+    const range = document.createElement('input');
+    range.id = 'page-load-range';
+    range.type = 'range';
+    range.min = '1';
+    range.max = '100';
+    range.step = '1';
+    const value = document.createElement('span');
+    value.className = 'bf-page-load-value';
+    const note = document.createElement('p');
+    note.className = 'bf-page-load-note';
+    note.textContent = 'Сколько сообщений запрашивать за один раз. Возьмётся при обновлении и подгрузке.';
+    row.append(range, value);
+    panel.append(title, label, row, note);
+    range.addEventListener('input', () => {
+      const next = clampPageLoad(range.value);
+      value.textContent = String(next);
+      const field = pageLoadFor === 'fixes' ? 'fixesPageSize' : 'bagsPageSize';
+      if (field === 'fixesPageSize') {
+        fixesPageSize = next;
+      } else {
+        bagsPageSize = next;
+      }
+      vscode.postMessage({ type: 'setPageSize', field: field, value: next });
+    });
+    document.body.append(panel);
+    pageLoadPanel = panel;
+    pageLoadTitle = title;
+    pageLoadRange = range;
+    pageLoadValue = value;
+  }
+
+  function openPageLoad(which, anchor) {
+    ensurePageLoad();
+    pageLoadFor = which;
+    pageLoadTitle.textContent = which === 'fixes' ? 'Релизный фикс' : 'Баги';
+    const count = pageLoadCount(which);
+    pageLoadRange.value = String(count);
+    pageLoadValue.textContent = String(count);
+    placeNear(pageLoadPanel, anchor, 8, 48);
+  }
+
+  function closePageLoad() {
+    pageLoadFor = '';
+    if (pageLoadPanel) {
+      pageLoadPanel.hidden = true;
+    }
+  }
+
+  function paintPageLoad() {
+    if (!pageLoadPanel || pageLoadPanel.hidden || !pageLoadRange || !pageLoadValue) {
+      return;
+    }
+    const count = pageLoadCount(pageLoadFor);
+    if (document.activeElement !== pageLoadRange) {
+      pageLoadRange.value = String(count);
+    }
+    pageLoadValue.textContent = String(count);
+  }
+
+  function applyPageSizes(message) {
+    const dragging = pageLoadRange && document.activeElement === pageLoadRange ? pageLoadFor : '';
+    if (dragging !== 'bags' && typeof message.bagsPageSize === 'number') {
+      bagsPageSize = clampPageLoad(message.bagsPageSize);
+    }
+    if (dragging !== 'fixes' && typeof message.fixesPageSize === 'number') {
+      fixesPageSize = clampPageLoad(message.fixesPageSize);
+    }
+    paintPageLoad();
+  }
+
   // Horizontal wheel / shift+wheel switches tabs, same sign and lock as the Syn3 pager.
   document.addEventListener(
     'wheel',
@@ -4462,6 +4932,40 @@
     const id = fixMenu ? fixMenu.dataset.id || '' : '';
     closeFixMenu();
     openFixEdit(id);
+  });
+  taskMenuLink?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openTaskPanel(taskAnchor);
+  });
+  taskMenuEdit?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openTaskPanel(taskAnchor);
+  });
+  taskMenuDelete?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openTaskConfirm();
+  });
+  taskInput?.addEventListener('input', () => syncTaskSave());
+  taskInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      submitTask();
+    }
+  });
+  taskSave?.addEventListener('click', (event) => {
+    event.preventDefault();
+    submitTask();
+  });
+  taskConfirmYes?.addEventListener('click', (event) => {
+    event.preventDefault();
+    submitTaskDelete();
+  });
+  taskConfirmNo?.addEventListener('click', (event) => {
+    event.preventDefault();
+    closeTaskConfirm();
   });
   fixAndroid?.addEventListener('change', () => {
     keepOneOs(fixAndroid, fixIos, fixAndroid);
@@ -4866,6 +5370,10 @@
       applyFonts(message.fonts);
       return;
     }
+    if (message.type === 'pageSizes') {
+      applyPageSizes(message);
+      return;
+    }
     if (message.type === 'locks') {
       locks.clear();
       if (Array.isArray(message.locks)) {
@@ -4922,8 +5430,15 @@
       return;
     }
     if (message.type === 'copied') {
+      const link = message.kind === 'link';
       showNotice(
-        message.ok === true ? 'ID Report скопирован' : 'Не удалось скопировать ID Report',
+        message.ok === true
+          ? link
+            ? 'Ссылка скопирована'
+            : 'ID Report скопирован'
+          : link
+            ? 'Не удалось скопировать ссылку'
+            : 'Не удалось скопировать ID Report',
         message.ok === true ? 'info' : 'error',
       );
       return;
@@ -4975,6 +5490,10 @@
       if (typeof message.notice === 'string' && message.notice) {
         showNotice(message.notice, 'error');
       }
+      return;
+    }
+    if (message.type === 'sendResult' && message.task === true) {
+      onTaskResult(message);
       return;
     }
     if (message.type === 'sendResult') {

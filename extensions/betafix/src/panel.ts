@@ -4,16 +4,19 @@ import {
   clonePrefs,
   defaultPrefs,
   isFontField,
+  isPageSizeField,
   isPollField,
   pickProject,
   prefsFor,
   deleteConfig,
   dropStoredKey,
   readConfig,
+  snapPageSize,
   snapPollSec,
   writeConfig,
   type BetaConfig,
   type FontField,
+  type PageSizeField,
   type PollField,
   type ProfilePrefs,
 } from './config';
@@ -24,6 +27,8 @@ import {
   discordMessageRef,
   indexReleaseFixes,
   isBetaFixNote,
+  isBetaTaskNote,
+  isTaskUrl,
   latestReleaseNumber,
   listMessages,
   listThreadReplies,
@@ -34,14 +39,17 @@ import {
   readMessage,
   threadHasBetaFix,
   type ReleaseHit,
-  PAGE,
   postAsFace,
   postMessage,
   releaseEmbed,
   patchReleaseEnabled,
   patchReleaseFlag,
   patchReleaseText,
+  patchThreadNote,
+  deleteThreadNote,
+  readThreadText,
   startThread,
+  taskNote,
   type Chip,
   type ClearReport,
   type CopyReport,
@@ -107,6 +115,9 @@ const NO_DATA = 'Нет данных для загрузки';
 const DISCORD_ERROR = 'Не удалось загрузить сообщения';
 const SEND_ERROR = 'Не всё записалось';
 const SEND_REFUSED = 'Не удалось отправить';
+const TASK_DENIED = 'Ссылка задачи недоступна.';
+const TASK_URL = 'Нужна ссылка http или https';
+const TASK_GONE = 'Ссылка задачи уже не в треде';
 const DIALOG_EMPTY = 'Для диалога требуется исходный текст';
 const DIALOG_LONG = 'Текст диалога длиннее 1024 символов';
 const TEXT_LONG = 'Текст длиннее 8000 символов';
@@ -149,6 +160,8 @@ interface ShellMessage {
   canWriteMessage: boolean;
   canWriteFix: boolean;
   fonts: FontView;
+  bagsPageSize: number;
+  fixesPageSize: number;
   locks: string[];
   loadedThreadIds: string[];
   sortOldest: boolean;
@@ -168,7 +181,7 @@ type ViewMessage =
   | { type: 'threadIdle'; id: string }
   | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
   | { type: 'fixBody'; id: string; ok: false }
-  | { type: 'sendResult'; accepted: boolean; notice?: string }
+  | { type: 'sendResult'; accepted: boolean; notice?: string; task?: boolean; ticket?: number }
   | { type: 'enabledResult'; id: string; ok: boolean; enabled?: boolean; notice?: string }
   | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
   | { type: 'editResult'; id: string; ok: boolean; notice?: string; chip?: Chip }
@@ -176,6 +189,7 @@ type ViewMessage =
   | { type: 'idle' }
   | ShellMessage
   | { type: 'fonts'; fonts: FontView }
+  | { type: 'pageSizes'; bagsPageSize: number; fixesPageSize: number }
   | { type: 'locks'; locks: string[] }
   | { type: 'profileKey'; error: string }
   | { type: 'refreshing'; active: boolean }
@@ -491,6 +505,15 @@ class BetaSession implements vscode.Disposable {
       await this.setPoll(row.field, row.value);
       return;
     }
+    if (
+      row.type === 'setPageSize' &&
+      typeof row.field === 'string' &&
+      isPageSizeField(row.field) &&
+      typeof row.value === 'number'
+    ) {
+      await this.setPageSize(row.field, row.value);
+      return;
+    }
     if (row.type === 'openSettings') {
       this.openSettings();
       return;
@@ -508,11 +531,12 @@ class BetaSession implements vscode.Disposable {
       if (!text) {
         return;
       }
+      const kind = row.kind === 'link' ? 'link' : 'report';
       try {
         await vscode.env.clipboard.writeText(text);
-        void this.panel.webview.postMessage({ type: 'copied', ok: true });
+        void this.panel.webview.postMessage({ type: 'copied', ok: true, kind });
       } catch {
-        void this.panel.webview.postMessage({ type: 'copied', ok: false });
+        void this.panel.webview.postMessage({ type: 'copied', ok: false, kind });
       }
       return;
     }
@@ -554,6 +578,23 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'openThread' && typeof row.id === 'string') {
       await this.openThread(row.id);
+      return;
+    }
+    if (row.type === 'openTaskLink' && typeof row.url === 'string') {
+      await this.openLinkUrl(row.url, this.prefs.openTaskLinksInIde);
+      return;
+    }
+    if (row.type === 'saveTaskLink' && typeof row.parentId === 'string' && typeof row.url === 'string') {
+      await this.saveTaskLink(
+        row.parentId,
+        row.url,
+        typeof row.replyId === 'string' ? row.replyId : '',
+        typeof row.ticket === 'number' ? row.ticket : 0,
+      );
+      return;
+    }
+    if (row.type === 'deleteTaskLink' && typeof row.parentId === 'string' && typeof row.replyId === 'string') {
+      await this.deleteTaskLink(row.parentId, row.replyId, typeof row.ticket === 'number' ? row.ticket : 0);
       return;
     }
     if (row.type === 'loadOlderReplies' && typeof row.id === 'string') {
@@ -1418,11 +1459,48 @@ class BetaSession implements vscode.Disposable {
     this.armPollTimers();
   }
 
+  private async setPageSize(field: PageSizeField, value: number): Promise<void> {
+    if (!this.session) {
+      return;
+    }
+    const next = snapPageSize(value);
+    if (this.prefs[field] === next) {
+      this.settings?.push(this.prefs);
+      this.postPageSizes();
+      return;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), [field]: next };
+    if (!(await this.persist())) {
+      return;
+    }
+    this.settings?.push(this.prefs);
+    this.postPageSizes();
+  }
+
+  private postPageSizes(): void {
+    this.post({
+      type: 'pageSizes',
+      bagsPageSize: this.prefs.bagsPageSize,
+      fixesPageSize: this.prefs.fixesPageSize,
+    });
+  }
+
   private async setOpenLinksInCursor(value: boolean): Promise<void> {
     if (!this.session || this.prefs.openLinksInCursor === value) {
       return;
     }
     this.prefs = { ...clonePrefs(this.prefs), openLinksInCursor: value };
+    if (!(await this.persist())) {
+      return;
+    }
+    this.settings?.push(this.prefs);
+  }
+
+  private async setOpenTaskLinksInIde(value: boolean): Promise<void> {
+    if (!this.session || this.prefs.openTaskLinksInIde === value) {
+      return;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), openTaskLinksInIde: value };
     if (!(await this.persist())) {
       return;
     }
@@ -1454,10 +1532,10 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
-  /** Same path as Syn3: Cursor Simple Browser, or a confirm then the system browser. */
+  /** Profile and thanks links: IDE browser, or a confirm then the system browser. */
   private async confirmOpenLink(url: string): Promise<void> {
     if (this.prefs.openLinksInCursor) {
-      await this.openLinkUrl(url);
+      await this.openLinkUrl(url, true);
       return;
     }
     const answer = await vscode.window.showInformationMessage(
@@ -1466,17 +1544,17 @@ class BetaSession implements vscode.Disposable {
       'Открыть',
     );
     if (answer === 'Открыть') {
-      await this.openLinkUrl(url);
+      await this.openLinkUrl(url, false);
     }
   }
 
-  private async openLinkUrl(url: string): Promise<void> {
+  private async openLinkUrl(url: string, inIde: boolean): Promise<void> {
     try {
       const uri = vscode.Uri.parse(url);
       if (uri.scheme !== 'http' && uri.scheme !== 'https') {
         return;
       }
-      if (this.prefs.openLinksInCursor) {
+      if (inIde) {
         await vscode.commands.executeCommand('simpleBrowser.show', uri.toString(true));
         return;
       }
@@ -1500,6 +1578,12 @@ class BetaSession implements vscode.Disposable {
         },
         (value) => {
           this.chain = this.chain.then(() => this.setOpenLinksInCursor(value)).catch(() => undefined);
+        },
+        (field, value) => {
+          this.chain = this.chain.then(() => this.setPageSize(field, value)).catch(() => undefined);
+        },
+        (value) => {
+          this.chain = this.chain.then(() => this.setOpenTaskLinksInIde(value)).catch(() => undefined);
         },
       );
     }
@@ -1620,7 +1704,8 @@ class BetaSession implements vscode.Disposable {
     channelId: string,
     cursor?: { before?: string; after?: string },
   ): Promise<{ ok: true; chips: Chip[]; hasMore: boolean; newest: string } | { ok: false; detail: string }> {
-    const page = await listMessages(this.token, channelId, cursor);
+    const limit = this.prefs.fixesPageSize;
+    const page = await listMessages(this.token, channelId, cursor ? { ...cursor, limit } : { limit });
     if (!page.ok) {
       return { ok: false, detail: page.detail };
     }
@@ -1890,8 +1975,9 @@ class BetaSession implements vscode.Disposable {
     let hasMore = true;
     let oldest = this.fetchOldest;
     let newest = this.fetchNewest;
+    const limit = this.prefs.bagsPageSize;
     for (let i = 0; i < 8; i++) {
-      const page = await listMessages(this.token, this.channelId, cursor);
+      const page = await listMessages(this.token, this.channelId, cursor ? { ...cursor, limit } : { limit });
       if (!page.ok) {
         return { ok: false, detail: page.detail };
       }
@@ -1916,7 +2002,7 @@ class BetaSession implements vscode.Disposable {
           return true;
         });
       collected.unshift(...visible);
-      if (!hasMore || collected.length >= PAGE) {
+      if (!hasMore || collected.length >= limit) {
         break;
       }
       const edge = this.sortOldest ? page.page.newestId : page.page.oldestId;
@@ -3041,6 +3127,195 @@ class BetaSession implements vscode.Disposable {
     return ok;
   }
 
+  private canWriteTask(): boolean {
+    return this.canFamily('write_message') || this.canFamily('write_fix');
+  }
+
+  private taskResult(ticket: number, accepted: boolean, notice?: string): void {
+    if (this.disposed) {
+      return;
+    }
+    this.post({ type: 'sendResult', accepted, notice, task: true, ticket });
+  }
+
+  private async rememberHook(channelId: string, hook: DiscordHook): Promise<void> {
+    const prev = this.hooks[channelId];
+    if (prev && prev.id === hook.id && prev.token === hook.token) {
+      return;
+    }
+    this.hooks[channelId] = hook;
+    await this.persist();
+  }
+
+  private taskParent(parentId: string): Chip | undefined {
+    const chip = this.chips.find((item) => item.id === parentId);
+    if (!chip || (chip.tone !== 'error' && chip.tone !== 'idea')) {
+      return undefined;
+    }
+    return chip;
+  }
+
+  private async saveTaskLink(parentId: string, url: string, replyId: string, ticket: number): Promise<void> {
+    if (!this.canWriteTask()) {
+      this.taskResult(ticket, false, TASK_DENIED);
+      return;
+    }
+    const link = url.trim();
+    if (!isTaskUrl(link)) {
+      this.taskResult(ticket, false, TASK_URL);
+      return;
+    }
+    if (!this.token || !this.channelId) {
+      this.taskResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip) {
+      this.taskResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const content = taskNote(link);
+    this.deliveryNotice = '';
+    if (replyId) {
+      await this.editTaskNote(chip, replyId, content, ticket);
+      return;
+    }
+    const wrote = await this.postIntoThread(parentId, content);
+    if (this.disposed) {
+      return;
+    }
+    if (!wrote) {
+      this.taskResult(ticket, false, noticeWithReason(SEND_REFUSED, this.deliveryNotice));
+      return;
+    }
+    const refreshed = await this.refreshThread(parentId);
+    if (this.disposed) {
+      return;
+    }
+    if (!refreshed) {
+      this.taskResult(ticket, false, noticeWithReason(SEND_ERROR, this.deliveryNotice));
+      return;
+    }
+    this.taskResult(ticket, true);
+  }
+
+  private async editTaskNote(chip: Chip, replyId: string, content: string, ticket: number): Promise<void> {
+    if (!chip.threadId || !this.token || !this.channelId) {
+      this.taskResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const current = await readThreadText(this.token, chip.threadId, replyId);
+    if (this.disposed) {
+      return;
+    }
+    if (!current.ok) {
+      this.taskResult(
+        ticket,
+        false,
+        current.missing ? TASK_GONE : noticeWithReason(SEND_REFUSED, current.detail),
+      );
+      return;
+    }
+    if (!isBetaTaskNote(current.text)) {
+      this.taskResult(ticket, false, TASK_GONE);
+      return;
+    }
+    const webhook = Boolean(this.session?.admin.id_discord_profile);
+    const patched = await patchThreadNote(
+      this.token,
+      this.channelId,
+      chip.threadId,
+      replyId,
+      content,
+      this.hooks[this.channelId],
+      webhook,
+    );
+    if (this.disposed) {
+      return;
+    }
+    if (!patched.ok) {
+      this.taskResult(ticket, false, noticeWithReason(EDIT_FAILED, patched.detail));
+      return;
+    }
+    if (patched.hook) {
+      await this.rememberHook(this.channelId, patched.hook);
+    }
+    if (this.disposed) {
+      return;
+    }
+    const refreshed = await this.refreshThread(chip.id);
+    if (this.disposed) {
+      return;
+    }
+    if (!refreshed) {
+      this.taskResult(ticket, false, noticeWithReason(SEND_ERROR, this.deliveryNotice));
+      return;
+    }
+    this.taskResult(ticket, true);
+  }
+
+  private async deleteTaskLink(parentId: string, replyId: string, ticket: number): Promise<void> {
+    if (!this.canWriteTask()) {
+      this.taskResult(ticket, false, TASK_DENIED);
+      return;
+    }
+    if (!this.token || !this.channelId) {
+      this.taskResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip?.threadId) {
+      this.taskResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const current = await readThreadText(this.token, chip.threadId, replyId);
+    if (this.disposed) {
+      return;
+    }
+    if (!current.ok) {
+      this.taskResult(
+        ticket,
+        false,
+        current.missing ? TASK_GONE : noticeWithReason(SEND_REFUSED, current.detail),
+      );
+      return;
+    }
+    if (!isBetaTaskNote(current.text)) {
+      this.taskResult(ticket, false, TASK_GONE);
+      return;
+    }
+    this.deliveryNotice = '';
+    const dropped = await deleteThreadNote(
+      this.token,
+      this.channelId,
+      chip.threadId,
+      replyId,
+      this.hooks[this.channelId],
+    );
+    if (this.disposed) {
+      return;
+    }
+    if (!dropped.ok) {
+      this.taskResult(ticket, false, noticeWithReason(SEND_REFUSED, dropped.detail));
+      return;
+    }
+    if (dropped.hook) {
+      await this.rememberHook(this.channelId, dropped.hook);
+    }
+    if (this.disposed) {
+      return;
+    }
+    const refreshed = await this.refreshThread(chip.id);
+    if (this.disposed) {
+      return;
+    }
+    if (!refreshed) {
+      this.taskResult(ticket, false, noticeWithReason(SEND_ERROR, this.deliveryNotice));
+      return;
+    }
+    this.taskResult(ticket, true);
+  }
+
   private async postIntoThread(id: string, content: string): Promise<boolean> {
     const chip = this.chips.find((item) => item.id === id);
     if (!chip || !this.token || !this.channelId) {
@@ -3331,6 +3606,8 @@ class BetaSession implements vscode.Disposable {
       canWriteMessage: this.canFamily('write_message'),
       canWriteFix: this.canFamily('write_fix'),
       fonts: fontsOf(this.prefs),
+      bagsPageSize: this.prefs.bagsPageSize,
+      fixesPageSize: this.prefs.fixesPageSize,
       locks: [...this.prefs.locks],
       loadedThreadIds: [...this.threads.keys()],
       sortOldest: this.sortOldest,
@@ -3363,6 +3640,12 @@ class BetaSession implements vscode.Disposable {
       this.shell = message;
     } else if (message.type === 'fonts' && this.shell) {
       this.shell = { ...this.shell, fonts: message.fonts };
+    } else if (message.type === 'pageSizes' && this.shell) {
+      this.shell = {
+        ...this.shell,
+        bagsPageSize: message.bagsPageSize,
+        fixesPageSize: message.fixesPageSize,
+      };
     } else if (message.type === 'locks' && this.shell) {
       this.shell = { ...this.shell, locks: message.locks };
     } else if (message.type === 'chips') {
@@ -3521,8 +3804,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     </div>
     <div class="bf-pages">
       <button id="page-refresh" class="history-btn" type="button" title="Обновить" aria-label="Обновить"><span class="scale-ico scale-ico-refresh"></span></button>
-      <button id="page-bags" class="bf-page-btn" type="button" aria-pressed="true">Баги</button>
-      <button id="page-fixes" class="bf-page-btn" type="button" aria-pressed="false">Релизный фикс</button>
+      <button id="page-bags" class="bf-page-btn" type="button" aria-pressed="true" title="Двойной клик — настройки">Баги</button>
+      <button id="page-fixes" class="bf-page-btn" type="button" aria-pressed="false" title="Двойной клик — настройки">Релизный фикс</button>
       <span class="bf-pages-spacer" aria-hidden="true"></span>
       <button id="page-sync" class="history-btn" type="button" title="Синхронизация Discord" aria-label="Синхронизация Discord" disabled>${icon(RECORD_MAIL)}</button>
     </div>
@@ -3656,6 +3939,23 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
   </div>
   <div id="bf-fix-menu" class="bf-menu bf-fix-menu" hidden role="menu">
     <button id="bf-fix-menu-edit" class="bf-row" type="button" role="menuitem">Редактировать</button>
+  </div>
+  <div id="bf-task-menu" class="bf-menu bf-task-menu" hidden role="menu">
+    <button id="bf-task-menu-link" class="bf-row" type="button" role="menuitem">Ссылка задачи</button>
+    <button id="bf-task-menu-edit" class="bf-row" type="button" role="menuitem" hidden>Редактировать</button>
+    <button id="bf-task-menu-delete" class="bf-row" type="button" role="menuitem" hidden>Удалить</button>
+  </div>
+  <div id="bf-task-panel" class="bf-task-panel" hidden>
+    <label class="bf-task-label" for="bf-task-input">Ссылка на задачу</label>
+    <input id="bf-task-input" class="bf-task-input" type="text" spellcheck="false" />
+    <button id="bf-task-save" class="bf-task-save" type="button" disabled>Сохранить</button>
+  </div>
+  <div id="bf-task-confirm" class="bf-task-panel bf-task-confirm" hidden>
+    <p class="bf-task-ask">Удалить ссылку?</p>
+    <div class="bf-task-confirm-row">
+      <button id="bf-task-confirm-yes" class="bf-task-save" type="button">Удалить</button>
+      <button id="bf-task-confirm-no" class="bf-task-quiet" type="button">Отмена</button>
+    </div>
   </div>
   <script src="${script}"></script>
 </body>
