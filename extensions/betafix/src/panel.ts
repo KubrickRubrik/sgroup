@@ -1,3 +1,4 @@
+import * as path from 'path';
 import * as vscode from 'vscode';
 import {
   applyFont,
@@ -38,6 +39,7 @@ import {
   probeBugMessage,
   readMessage,
   threadHasBetaFix,
+  threadSoughtNotes,
   type ReleaseHit,
   postAsFace,
   postMessage,
@@ -61,7 +63,9 @@ import {
 } from './discord';
 import { adminSeal } from './seal';
 import { BetaSeal } from './sealPanel';
+import { listWorkspaceDirectory } from './projectNav';
 import { BetaSettings } from './settingsPanel';
+import { buildTextPrompt, cleanFieldAnswer, isTextAction, isTextTone, runTextAsk } from './textAgent';
 import {
   canCreateProject as mayCreateProject,
   canEditProjectRights as mayEditProjectRights,
@@ -133,6 +137,9 @@ const FLAG_FAILED = 'Не удалось изменить состояние';
 const PUBLISH_DISCORD = 'Не удалось обновить Discord';
 const PUBLISH_SPLIT = 'Состояние в базе и в Discord разъехалось';
 const REPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TEXT_FIELDS = new Set(['talk', 'talk-dialog', 'fix', 'fix-dialog']);
+const TEXT_SKILL_DOC = 'betafix-text-skill.md';
+const TEXT_SKILL_FOLDER = 'betafix-text';
 const DISCORD_PROFILE = 'Не удалось прочитать профиль Discord';
 const WEBHOOK_DENIED = 'Боту Discord нужно право «Управлять вебхуками»';
 const SYNC_CODE = 'Код не принят';
@@ -170,6 +177,8 @@ interface ShellMessage {
   showMessages: boolean;
   showAndroid: boolean;
   showIos: boolean;
+  onlyWithoutTask: boolean;
+  onlyWithoutFix: boolean;
 }
 
 type ViewMessage =
@@ -186,6 +195,8 @@ type ViewMessage =
   | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
   | { type: 'editResult'; id: string; ok: boolean; notice?: string; chip?: Chip }
   | { type: 'banner'; text: string }
+  | { type: 'rewriteResult'; field: string; id: number; ok: true; text: string }
+  | { type: 'rewriteResult'; field: string; id: number; ok: false; notice: string }
   | { type: 'idle' }
   | ShellMessage
   | { type: 'fonts'; fonts: FontView }
@@ -267,6 +278,8 @@ class BetaSession implements vscode.Disposable {
   private showMessages = true;
   private showAndroid = true;
   private showIos = true;
+  private onlyWithoutTask = false;
+  private onlyWithoutFix = false;
   private fetchOldest = '';
   private fetchNewest = '';
   private fixChips: Chip[] = [];
@@ -305,6 +318,8 @@ class BetaSession implements vscode.Disposable {
   private readonly syncReleases = new Map<number, ReleaseHit>();
   private admins: AdminListItem[] = [];
   private settings?: BetaSettings;
+  /** In-flight rewrite id per field. A late answer with another id is dropped. */
+  private readonly textRuns = new Map<string, number>();
   private seal?: BetaSeal;
   private chain: Promise<void> = Promise.resolve();
 
@@ -573,6 +588,8 @@ class BetaSession implements vscode.Disposable {
         row.showMessages !== false,
         row.showAndroid !== false,
         row.showIos !== false,
+        row.onlyWithoutTask === true,
+        row.onlyWithoutFix === true,
       );
       return;
     }
@@ -599,6 +616,10 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'loadOlderReplies' && typeof row.id === 'string') {
       await this.loadOlderReplies(row.id);
+      return;
+    }
+    if (row.type === 'rewrite') {
+      this.startRewrite(row);
       return;
     }
     if (row.type === 'send') {
@@ -1507,6 +1528,167 @@ class BetaSession implements vscode.Disposable {
     this.settings?.push(this.prefs);
   }
 
+  private async setTextModel(value: string): Promise<void> {
+    const next = value.trim().toLowerCase();
+    if (!this.session || this.prefs.textModel === next) {
+      return;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), textModel: next };
+    if (!(await this.persist())) {
+      return;
+    }
+    this.settings?.push(this.prefs);
+  }
+
+  private async setTextSkillPath(value: string): Promise<void> {
+    const next = value.trim();
+    if (!this.session || this.prefs.textSkillPath === next) {
+      return;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), textSkillPath: next };
+    if (!(await this.persist())) {
+      return;
+    }
+    this.settings?.push(this.prefs);
+  }
+
+  private async listSettingsDir(seq: number, rel: string): Promise<void> {
+    const listed = await listWorkspaceDirectory(this.folder, rel);
+    if (this.disposed) {
+      return;
+    }
+    this.settings?.showDir({ seq, ...listed });
+  }
+
+  private async downloadTextSkill(): Promise<void> {
+    const uri = vscode.Uri.joinPath(this.extensionUri, 'docs', TEXT_SKILL_DOC);
+    let text: string;
+    try {
+      text = Buffer.from(await vscode.workspace.fs.readFile(uri)).toString('utf8');
+    } catch {
+      void vscode.window.showErrorMessage('BetaFix: не удалось прочитать скилл');
+      return;
+    }
+    const picked = await vscode.window.showOpenDialog({
+      canSelectFiles: false,
+      canSelectFolders: true,
+      canSelectMany: false,
+      defaultUri: this.folder,
+      openLabel: 'Скачать скилл',
+      title: 'Скачать скилл',
+    });
+    const parent = picked?.[0];
+    if (!parent) {
+      return;
+    }
+    const dir = vscode.Uri.joinPath(parent, TEXT_SKILL_FOLDER);
+    try {
+      await vscode.workspace.fs.createDirectory(dir);
+      await vscode.workspace.fs.writeFile(vscode.Uri.joinPath(dir, 'SKILL.md'), Buffer.from(text, 'utf8'));
+    } catch {
+      void vscode.window.showErrorMessage('BetaFix: не удалось записать скилл');
+    }
+  }
+
+  private startRewrite(row: Record<string, unknown>): void {
+    const field = typeof row.field === 'string' ? row.field : '';
+    const id = typeof row.id === 'number' && Number.isSafeInteger(row.id) ? row.id : 0;
+    const action = typeof row.action === 'string' ? row.action : '';
+    const tone = typeof row.tone === 'string' ? row.tone : '';
+    const text = typeof row.text === 'string' ? row.text : '';
+    const reply = row.mode === 'reply';
+    const variant = typeof row.variant === 'number' && Number.isSafeInteger(row.variant) ? row.variant : 0;
+    const previous = typeof row.previous === 'string' ? row.previous : '';
+    const fail = (notice: string) => {
+      this.post({ type: 'rewriteResult', field, id, ok: false, notice });
+    };
+    if (!TEXT_FIELDS.has(field) || id < 1 || !isTextAction(action) || !text.trim()) {
+      fail('Не удалось поправить текст');
+      return;
+    }
+    if (reply && (action !== 'suggest' || (field !== 'talk' && field !== 'fix'))) {
+      fail('Для ответа доступен только пункт «Предложить вариант»');
+      return;
+    }
+    if (action === 'suggest' && !isTextTone(tone)) {
+      fail('Выберите тон');
+      return;
+    }
+    if (this.textRuns.has(field)) {
+      fail('Правка этого поля уже идёт');
+      return;
+    }
+    const skillPath = this.prefs.textSkillPath.trim();
+    if (!skillPath) {
+      fail('Укажите путь к скиллу в настройках');
+      return;
+    }
+    this.textRuns.set(field, id);
+    const model = this.prefs.textModel.trim();
+    void this.runRewrite(
+      field,
+      id,
+      action,
+      action === 'suggest' && isTextTone(tone) ? tone : undefined,
+      text,
+      skillPath,
+      model,
+      reply,
+      variant,
+      previous,
+    );
+  }
+
+  private async runRewrite(
+    field: string,
+    id: number,
+    action: 'summarize' | 'proofread' | 'suggest' | 'improve',
+    tone: 'pragmatic' | 'business' | 'casual' | undefined,
+    text: string,
+    skillPath: string,
+    model: string,
+    reply = false,
+    variant = 0,
+    previous = '',
+  ): Promise<void> {
+    const promptPath = path.isAbsolute(skillPath) ? skillPath : path.join(this.folder.fsPath, skillPath);
+    try {
+      const result = await runTextAsk({
+        cwd: this.folder.fsPath,
+        model,
+        prompt: buildTextPrompt({ skillPath: promptPath, action, tone, text, reply, variant, previous }),
+      });
+      if (this.disposed || this.textRuns.get(field) !== id) {
+        return;
+      }
+      if (result.ok) {
+        const cleaned = cleanFieldAnswer(result.answer, text);
+        if (!cleaned) {
+          this.post({ type: 'rewriteResult', field, id, ok: false, notice: 'Не удалось поправить текст' });
+          return;
+        }
+        result.report('текст подставлен', true);
+        this.post({ type: 'rewriteResult', field, id, ok: true, text: cleaned });
+        return;
+      }
+      this.post({
+        type: 'rewriteResult',
+        field,
+        id,
+        ok: false,
+        notice: result.message || 'Не удалось поправить текст',
+      });
+    } catch {
+      if (!this.disposed && this.textRuns.get(field) === id) {
+        this.post({ type: 'rewriteResult', field, id, ok: false, notice: 'Не удалось поправить текст' });
+      }
+    } finally {
+      if (this.textRuns.get(field) === id) {
+        this.textRuns.delete(field);
+      }
+    }
+  }
+
   /** Text, avatar and name of the message linked from a beta_fix chip. */
   private async loadFix(id: string, url: string): Promise<void> {
     const ref = discordMessageRef(url);
@@ -1584,6 +1766,18 @@ class BetaSession implements vscode.Disposable {
         },
         (value) => {
           this.chain = this.chain.then(() => this.setOpenTaskLinksInIde(value)).catch(() => undefined);
+        },
+        (value) => {
+          this.chain = this.chain.then(() => this.setTextModel(value)).catch(() => undefined);
+        },
+        (value) => {
+          this.chain = this.chain.then(() => this.setTextSkillPath(value)).catch(() => undefined);
+        },
+        () => {
+          this.chain = this.chain.then(() => this.downloadTextSkill()).catch(() => undefined);
+        },
+        (seq, rel) => {
+          void this.listSettingsDir(seq, rel);
         },
       );
     }
@@ -1750,7 +1944,18 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async pollBags(): Promise<void> {
-    if (this.pollingBags || this.loadingOlder || this.busy || !this.token || !this.channelId || !this.fetchNewest) {
+    // Oldest-first anchors at the start of the channel, so the messages past
+    // the loaded page sit above it. That edge grows only when the user scrolls.
+    // The interval appends at the bottom, and only messages newer than the live head.
+    if (
+      this.sortOldest ||
+      this.pollingBags ||
+      this.loadingOlder ||
+      this.busy ||
+      !this.token ||
+      !this.channelId ||
+      !this.fetchNewest
+    ) {
       return;
     }
     const generation = this.pollGeneration;
@@ -1762,7 +1967,7 @@ class BetaSession implements vscode.Disposable {
         new Set(this.chips.map((chip) => chip.id)),
         (chip) => this.keepChip(chip),
       );
-      if (!fresh || this.disposed || generation !== this.pollGeneration) {
+      if (!fresh || this.disposed || generation !== this.pollGeneration || this.sortOldest) {
         return;
       }
       if (strictlyNewer(fresh.newest, this.fetchNewest)) {
@@ -1776,8 +1981,8 @@ class BetaSession implements vscode.Disposable {
       }
       this.post({
         type: 'chips',
-        chips: this.sortOldest ? [...fresh.chips].reverse() : fresh.chips,
-        mode: this.sortOldest ? 'arrive' : 'append',
+        chips: fresh.chips,
+        mode: 'append',
         hasMore: this.hasMore,
       });
     } finally {
@@ -1823,17 +2028,17 @@ class BetaSession implements vscode.Disposable {
     channelId: string,
     cursor: string,
     known: Set<string>,
-    accept: (chip: Chip) => boolean,
+    accept: (chip: Chip) => boolean | Promise<boolean>,
   ): Promise<{ chips: Chip[]; newest: string } | undefined> {
     const head = await listMessages(this.token, channelId, { limit: 100 });
     if (!head.ok) {
       return undefined;
     }
     const collected: Chip[] = [];
-    const take = (chips: Chip[]): void => {
+    const take = async (chips: Chip[]): Promise<void> => {
       for (const chip of chips) {
         const painted = this.paintChip(chip);
-        if (!strictlyNewer(painted.id, cursor) || known.has(painted.id) || !accept(painted)) {
+        if (!strictlyNewer(painted.id, cursor) || known.has(painted.id) || !(await accept(painted))) {
           continue;
         }
         known.add(painted.id);
@@ -1842,7 +2047,7 @@ class BetaSession implements vscode.Disposable {
     };
     const gap = head.page.hasMore && strictlyNewer(head.page.oldestId, cursor);
     if (!gap) {
-      take(head.page.chips);
+      await take(head.page.chips);
       return { chips: collected, newest: head.page.newestId };
     }
     let edge = cursor;
@@ -1852,7 +2057,7 @@ class BetaSession implements vscode.Disposable {
       if (!page.ok) {
         return undefined;
       }
-      take(page.page.chips);
+      await take(page.page.chips);
       if (strictlyNewer(page.page.newestId, newest)) {
         newest = page.page.newestId;
       }
@@ -1919,18 +2124,24 @@ class BetaSession implements vscode.Disposable {
     showMessages: boolean,
     showAndroid: boolean,
     showIos: boolean,
+    onlyWithoutTask: boolean,
+    onlyWithoutFix: boolean,
   ): Promise<void> {
     const changed =
       this.showErrors !== showErrors ||
       this.showIdeas !== showIdeas ||
       this.showMessages !== showMessages ||
       this.showAndroid !== showAndroid ||
-      this.showIos !== showIos;
+      this.showIos !== showIos ||
+      this.onlyWithoutTask !== onlyWithoutTask ||
+      this.onlyWithoutFix !== onlyWithoutFix;
     this.showErrors = showErrors;
     this.showIdeas = showIdeas;
     this.showMessages = showMessages;
     this.showAndroid = showAndroid;
     this.showIos = showIos;
+    this.onlyWithoutTask = onlyWithoutTask;
+    this.onlyWithoutFix = onlyWithoutFix;
     this.postShell();
     if (changed) {
       await this.reloadChannel();
@@ -1948,15 +2159,39 @@ class BetaSession implements vscode.Disposable {
     return this.showAndroid && this.showIos;
   }
 
-  private keepChip(chip: Chip): boolean {
+  private async keepChip(chip: Chip): Promise<boolean> {
     if (chip.tone === 'talk') {
       return this.showMessages || isBetaFixText(chip.text);
     }
     if (chip.tone === 'idea') {
-      return this.showIdeas && this.keepPlatform(chip.platform);
+      if (!this.showIdeas || !this.keepPlatform(chip.platform)) {
+        return false;
+      }
+    } else if (chip.tone === 'error') {
+      if (!this.showErrors || !this.keepPlatform(chip.platform)) {
+        return false;
+      }
+    } else {
+      return true;
     }
-    if (chip.tone === 'error') {
-      return this.showErrors && this.keepPlatform(chip.platform);
+    if (!this.onlyWithoutTask && !this.onlyWithoutFix) {
+      return true;
+    }
+    if (!chip.threadId || chip.replyCount <= 0 || !this.token) {
+      return true;
+    }
+    const walked = await threadSoughtNotes(this.token, chip.threadId, {
+      task: this.onlyWithoutTask,
+      fix: this.onlyWithoutFix,
+    });
+    if (!walked.ok) {
+      return true;
+    }
+    if (this.onlyWithoutTask && walked.task) {
+      return false;
+    }
+    if (this.onlyWithoutFix && walked.fix) {
+      return false;
     }
     return true;
   }
@@ -1992,15 +2227,14 @@ class BetaSession implements vscode.Disposable {
       } else if (this.sortOldest && page.page.newestId) {
         newest = page.page.newestId;
       }
-      const visible = this.orderChips(page.page.chips)
-        .map((chip) => this.paintChip(chip))
-        .filter((chip) => {
-          if (known.has(chip.id) || !this.keepChip(chip)) {
-            return false;
-          }
-          known.add(chip.id);
-          return true;
-        });
+      const visible: Chip[] = [];
+      for (const chip of this.orderChips(page.page.chips).map((item) => this.paintChip(item))) {
+        if (known.has(chip.id) || !(await this.keepChip(chip))) {
+          continue;
+        }
+        known.add(chip.id);
+        visible.push(chip);
+      }
       collected.unshift(...visible);
       if (!hasMore || collected.length >= limit) {
         break;
@@ -3616,6 +3850,8 @@ class BetaSession implements vscode.Disposable {
       showMessages: this.showMessages,
       showAndroid: this.showAndroid,
       showIos: this.showIos,
+      onlyWithoutTask: this.onlyWithoutTask,
+      onlyWithoutFix: this.onlyWithoutFix,
     };
     this.syncTabTitle();
   }
@@ -3816,6 +4052,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <button id="filter-errors" class="history-btn review-filter" type="button" aria-pressed="true">Ошибки</button>
       <button id="filter-ideas" class="history-btn review-filter" type="button" aria-pressed="true">Предложения</button>
       <button id="filter-messages" class="history-btn review-filter" type="button" aria-pressed="true">Сообщения</button>
+      <button id="filter-without-task" class="history-btn absence-filter" type="button" aria-pressed="false" title="Показать только без задач">Без задач</button>
+      <button id="filter-without-fix" class="history-btn absence-filter" type="button" aria-pressed="false" title="Показать только без релиз-ответов">Без релиз-ответов</button>
       <button id="filter-apply" class="history-btn" type="button" hidden title="Применить фильтры" aria-label="Применить фильтры"><span class="scale-ico scale-ico-apply"></span></button>
       <span class="bf-filters-spacer" aria-hidden="true"></span>
       <button id="font-grow" class="history-btn" type="button" title="Увеличить текст пользователя" aria-label="Увеличить текст пользователя"><span class="scale-ico scale-ico-grow"></span></button>
@@ -3877,11 +4115,15 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
             </label>
           </div>
         </div>
-        <div id="bf-talk-dialog-field" class="bf-talk-field" hidden>
-          <textarea id="bf-talk-dialog-input" rows="1"></textarea>
-          <div id="bf-talk-dialog-bar" class="bf-overlay" hidden><div id="bf-talk-dialog-thumb" class="bf-overlay-thumb"></div></div>
+        <div id="bf-talk-dialog-field" class="bf-talk-row" hidden>
+          ${spark('talk-dialog')}
+          <div class="bf-talk-field">
+            <textarea id="bf-talk-dialog-input" rows="1"></textarea>
+            <div id="bf-talk-dialog-bar" class="bf-overlay" hidden><div id="bf-talk-dialog-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
         </div>
         <div class="bf-talk-row">
+          ${spark('talk', true)}
           <div class="bf-talk-field">
             <textarea id="bf-talk-input" rows="1"></textarea>
             <div id="bf-talk-bar" class="bf-overlay" hidden><div id="bf-talk-thumb" class="bf-overlay-thumb"></div></div>
@@ -3923,11 +4165,15 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
             </label>
           </div>
         </div>
-        <div id="bf-fix-dialog-field" class="bf-talk-field" hidden>
-          <textarea id="bf-fix-dialog-input" rows="1"></textarea>
-          <div id="bf-fix-dialog-bar" class="bf-overlay" hidden><div id="bf-fix-dialog-thumb" class="bf-overlay-thumb"></div></div>
+        <div id="bf-fix-dialog-field" class="bf-talk-row" hidden>
+          ${spark('fix-dialog')}
+          <div class="bf-talk-field">
+            <textarea id="bf-fix-dialog-input" rows="1"></textarea>
+            <div id="bf-fix-dialog-bar" class="bf-overlay" hidden><div id="bf-fix-dialog-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
         </div>
         <div class="bf-talk-row">
+          ${spark('fix', true)}
           <div class="bf-talk-field">
             <textarea id="bf-fix-input" rows="1"></textarea>
             <div id="bf-fix-bar" class="bf-overlay" hidden><div id="bf-fix-thumb" class="bf-overlay-thumb"></div></div>
@@ -3936,6 +4182,17 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
         </div>
       </form>
     </section>
+  </div>
+  <div id="bf-text-menu" class="bf-menu bf-text-menu" hidden role="menu">
+    <button class="bf-row" type="button" data-action="summarize">Обобщить текст</button>
+    <button class="bf-row" type="button" data-action="proofread">Поправить текст</button>
+    <button class="bf-row bf-row-sub" type="button" data-action="suggest" aria-haspopup="menu"><span>Предложить вариант</span><span class="bf-row-caret" aria-hidden="true">▸</span></button>
+    <button class="bf-row" type="button" data-action="improve">Улучшить текст</button>
+  </div>
+  <div id="bf-text-tone-menu" class="bf-menu bf-text-menu" hidden role="menu">
+    <button class="bf-row" type="button" data-tone="pragmatic">Прагматичный</button>
+    <button class="bf-row" type="button" data-tone="business">Деловой</button>
+    <button class="bf-row" type="button" data-tone="casual">Лёгкий разговорный</button>
   </div>
   <div id="bf-fix-menu" class="bf-menu bf-fix-menu" hidden role="menu">
     <button id="bf-fix-menu-edit" class="bf-row" type="button" role="menuitem">Редактировать</button>
@@ -3962,11 +4219,18 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 </html>`;
 }
 
+function spark(field: string, reply = false): string {
+  const label = reply ? 'Предложить ответ' : 'Править текст';
+  return `<button class="bf-text-spark" type="button" data-field="${field}" disabled aria-label="${label}">${icon(reply ? SPARKLE_FILL : SPARKLE)}</button>`;
+}
+
 function icon(markup: string, mode?: string): string {
   const attr = mode ? ` data-mode="${mode}"` : '';
   return `<span class="tool-icon"${attr}>${markup}</span>`;
 }
 
+const SPARKLE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.0007 1.20825 18.3195 3.68108 20.7923 4.99992 18.3195 6.31876 17.0007 8.79159 15.6818 6.31876 13.209 4.99992 15.6818 3.68108 17.0007 1.20825ZM10.6673 9.33325 15.6673 11.9999 10.6673 14.6666 8.00065 19.6666 5.33398 14.6666.333984 11.9999 5.33398 9.33325 8.00065 4.33325 10.6673 9.33325ZM11.4173 11.9999 9.18905 10.8115 8.00065 8.58325 6.81224 10.8115 4.58398 11.9999 6.81224 13.1883 8.00065 15.4166 9.18905 13.1883 11.4173 11.9999ZM19.6673 16.3333 18.0007 13.2083 16.334 16.3333 13.209 17.9999 16.334 19.6666 18.0007 22.7916 19.6673 19.6666 22.7923 17.9999 19.6673 16.3333Z"/></svg>`;
+const SPARKLE_FILL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.0007 1.20825 18.3195 3.68108 20.7923 4.99992 18.3195 6.31876 17.0007 8.79159 15.6818 6.31876 13.209 4.99992 15.6818 3.68108 17.0007 1.20825ZM8.00065 4.33325 10.6673 9.33325 15.6673 11.9999 10.6673 14.6666 8.00065 19.6666 5.33398 14.6666.333984 11.9999 5.33398 9.33325 8.00065 4.33325ZM19.6673 16.3333 18.0007 13.2083 16.334 16.3333 13.209 17.9999 16.334 19.6666 18.0007 22.7916 19.6673 19.6666 22.7923 17.9999 19.6673 16.3333Z"/></svg>`;
 const PERSON = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="2.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3 13.5c0-2.485 2.239-4.5 5-4.5s5 2.015 5 4.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>`;
 const APPS = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.25" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="8.95" y="2.25" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.25" y="8.95" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="8.95" y="8.95" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`;
 const ADD = `<svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 1.5C8 1.22386 7.77614 1 7.5 1C7.22386 1 7 1.22386 7 1.5V7H1.5C1.22386 7 1 7.22386 1 7.5C1 7.77614 1.22386 8 1.5 8H7V13.5C7 13.7761 7.22386 14 7.5 14C7.77614 14 8 13.7761 8 13.5V8H13.5C13.7761 8 14 7.77614 14 7.5C14 7.22386 13.7761 7 13.5 7H8V1.5Z"/></svg>`;

@@ -15,6 +15,8 @@ export const PAGE_SIZE_MIN = 1;
 export const PAGE_SIZE_MAX = 100;
 export const PAGE_SIZE_STEP = 1;
 const PAGE_SIZE_DEFAULT = 10;
+/** Model name shown in BetaFix settings when none is saved. */
+export const TEXT_MODEL_DEFAULT = 'composer-2.5-fast';
 
 export interface ProfilePrefs {
   activeProjectId: number | null;
@@ -34,6 +36,10 @@ export interface ProfilePrefs {
   openLinksInCursor: boolean;
   /** Open Bugs-page task chips in the IDE browser. Off opens the system browser. */
   openTaskLinksInIde: boolean;
+  /** Agent model for field rewrites. Stored lowercase. */
+  textModel: string;
+  /** Skill path for field rewrites. Relative paths are inside the workspace. */
+  textSkillPath: string;
   locks: string[];
   /** Discord display name and avatar for id_discord_profile. Null until the first lookup. */
   discord: DiscordFace | null;
@@ -76,6 +82,8 @@ export function defaultPrefs(activeProjectId: number | null = null): ProfilePref
     fixesPageSize: PAGE_SIZE_DEFAULT,
     openLinksInCursor: true,
     openTaskLinksInIde: false,
+    textModel: TEXT_MODEL_DEFAULT,
+    textSkillPath: '',
     locks: [],
     discord: null,
   };
@@ -94,6 +102,8 @@ export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
     fixesPageSize: prefs.fixesPageSize,
     openLinksInCursor: prefs.openLinksInCursor,
     openTaskLinksInIde: prefs.openTaskLinksInIde,
+    textModel: prefs.textModel,
+    textSkillPath: prefs.textSkillPath,
     locks: [...prefs.locks],
     discord: prefs.discord ? { ...prefs.discord } : null,
   };
@@ -286,6 +296,8 @@ function normalizePrefs(value: unknown): ProfilePrefs {
     fixesPageSize: snapPageSize(asNum(row.fixesPageSize, base.fixesPageSize)),
     openLinksInCursor: asBool(row.openLinksInCursor, base.openLinksInCursor),
     openTaskLinksInIde: asBool(row.openTaskLinksInIde, base.openTaskLinksInIde),
+    textModel: asText(row.textModel).toLowerCase() || base.textModel,
+    textSkillPath: asText(row.textSkillPath),
     locks: asLocks(row.locks),
     discord: readFace(row.discord),
   };
@@ -344,6 +356,10 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
     return value as Record<string, unknown>;
   }
   return undefined;
+}
+
+function asText(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
 }
 
 function asInt(value: unknown): number | null {

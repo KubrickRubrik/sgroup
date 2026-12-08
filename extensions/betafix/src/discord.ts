@@ -1389,6 +1389,48 @@ export async function threadHasBetaFix(
   return { ok: true, state: 'unread' };
 }
 
+/**
+ * Walks a thread until a sought `beta_task` or `beta_fix` note, the end, or the page cap.
+ * The cap and the end mean the same thing: a sought note that was not seen is absent.
+ */
+export async function threadSoughtNotes(
+  token: string,
+  threadId: string,
+  seek: { task: boolean; fix: boolean },
+): Promise<{ ok: true; task: boolean; fix: boolean } | { ok: false; detail: string }> {
+  if (!snowflake(threadId)) {
+    return { ok: false, detail: 'ветка не задана' };
+  }
+  if (!seek.task && !seek.fix) {
+    return { ok: true, task: false, fix: false };
+  }
+  let task = false;
+  let fix = false;
+  let before = '';
+  for (let page = 0; page < THREAD_PAGE_CAP; page += 1) {
+    const listed = await listMessages(token, threadId, before ? { before, limit: 100 } : { limit: 100 });
+    if (!listed.ok) {
+      return { ok: false, detail: listed.detail };
+    }
+    for (const chip of listed.page.chips) {
+      if (!task && isBetaTaskNote(chip.text)) {
+        task = true;
+      }
+      if (!fix && isBetaFixNote(chip.text)) {
+        fix = true;
+      }
+      if ((seek.task && task) || (seek.fix && fix)) {
+        return { ok: true, task, fix };
+      }
+    }
+    if (!listed.page.hasMore || !listed.page.oldestId || listed.page.oldestId === before) {
+      return { ok: true, task, fix };
+    }
+    before = listed.page.oldestId;
+  }
+  return { ok: true, task, fix };
+}
+
 export interface ReleaseHit {
   messageId: string;
   channelId: string;

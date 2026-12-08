@@ -43,6 +43,8 @@
   const filterErrors = document.getElementById('filter-errors');
   const filterIdeas = document.getElementById('filter-ideas');
   const filterMessages = document.getElementById('filter-messages');
+  const filterWithoutTask = document.getElementById('filter-without-task');
+  const filterWithoutFix = document.getElementById('filter-without-fix');
   const filterApply = document.getElementById('filter-apply');
   const sortOrder = document.getElementById('sort-order');
   const fontGrow = document.getElementById('font-grow');
@@ -100,6 +102,31 @@
   const fixBar = document.getElementById('bf-fix-bar');
   const fixThumb = document.getElementById('bf-fix-thumb');
   const fixSend = document.getElementById('bf-fix-send');
+  const textMenu = document.getElementById('bf-text-menu');
+  const textToneMenu = document.getElementById('bf-text-tone-menu');
+  const textFields = {
+    talk: {
+      input: talkInput,
+      button: document.querySelector('.bf-text-spark[data-field="talk"]'),
+      reply: true,
+    },
+    'talk-dialog': {
+      input: talkDialogInput,
+      button: document.querySelector('.bf-text-spark[data-field="talk-dialog"]'),
+    },
+    fix: {
+      input: fixInput,
+      button: document.querySelector('.bf-text-spark[data-field="fix"]'),
+      reply: true,
+    },
+    'fix-dialog': {
+      input: fixDialogInput,
+      button: document.querySelector('.bf-text-spark[data-field="fix-dialog"]'),
+    },
+  };
+  const textBusy = new Set();
+  const textRunId = { talk: 0, 'talk-dialog': 0, fix: 0, 'fix-dialog': 0 };
+  const textVariant = { talk: 0, fix: 0 };
   const fixMenu = document.getElementById('bf-fix-menu');
   const fixMenuEdit = document.getElementById('bf-fix-menu-edit');
   const taskMenu = document.getElementById('bf-task-menu');
@@ -164,11 +191,15 @@
   let showMessages = true;
   let showAndroid = true;
   let showIos = true;
+  let onlyWithoutTask = false;
+  let onlyWithoutFix = false;
   let draftErrors = true;
   let draftIdeas = true;
   let draftMessages = true;
   let draftAndroid = true;
   let draftIos = true;
+  let draftWithoutTask = false;
+  let draftWithoutFix = false;
   let sortOldest = false;
   let admins = [];
   let projects = [];
@@ -349,7 +380,9 @@
       draftIdeas !== showIdeas ||
       draftMessages !== showMessages ||
       draftAndroid !== showAndroid ||
-      draftIos !== showIos
+      draftIos !== showIos ||
+      draftWithoutTask !== onlyWithoutTask ||
+      draftWithoutFix !== onlyWithoutFix
     );
   }
 
@@ -359,12 +392,19 @@
     button.title = (on ? 'Скрыть ' : 'Показать ') + noun;
   }
 
+  function paintAbsence(button, on, offTitle) {
+    button.setAttribute('aria-pressed', on ? 'true' : 'false');
+    button.title = on ? 'Показать все' : offTitle;
+  }
+
   function paintToneFilters() {
     paintFilter(filterAndroid, draftAndroid, 'Android');
     paintFilter(filterIos, draftIos, 'iOS');
     paintFilter(filterErrors, draftErrors, 'ошибки');
     paintFilter(filterIdeas, draftIdeas, 'предложения');
     paintFilter(filterMessages, draftMessages, 'сообщения');
+    paintAbsence(filterWithoutTask, draftWithoutTask, 'Показать только без задач');
+    paintAbsence(filterWithoutFix, draftWithoutFix, 'Показать только без релиз-ответов');
     filterApply.hidden = !filtersDirty();
   }
 
@@ -378,6 +418,8 @@
     showMessages = draftMessages;
     showAndroid = draftAndroid;
     showIos = draftIos;
+    onlyWithoutTask = draftWithoutTask;
+    onlyWithoutFix = draftWithoutFix;
     paintToneFilters();
     applyReleaseFilter();
     vscode.postMessage({
@@ -387,6 +429,8 @@
       showMessages: showMessages,
       showAndroid: showAndroid,
       showIos: showIos,
+      onlyWithoutTask: onlyWithoutTask,
+      onlyWithoutFix: onlyWithoutFix,
     });
   }
 
@@ -498,6 +542,8 @@
     }
     const onFixes = page === 'fixes';
     filterMessages.hidden = onFixes;
+    filterWithoutTask.hidden = onFixes;
+    filterWithoutFix.hidden = onFixes;
     fixesView.hidden = !onFixes;
     if (onFixes) {
       status.hidden = true;
@@ -2205,6 +2251,7 @@
     }
     syncFixAvailability();
     paintThanks();
+    syncSpark('talk');
   }
 
   const LITNET_PROFILE = 'https://litnet.com/ru/';
@@ -2379,6 +2426,193 @@
     const releaseOn = canWriteFix && !!(talkFix && talkFix.checked);
     talkSend.disabled = talkBusy || !talkInput.value.trim() || !(releaseOn || canWriteMessage);
     resizeTalk();
+    syncSpark('talk');
+    syncSpark('talk-dialog');
+  }
+
+  function syncSpark(field) {
+    const spec = textFields[field];
+    if (!spec || !spec.input || !spec.button) {
+      return;
+    }
+    const busy = textBusy.has(field);
+    spec.input.disabled = busy;
+    const ready = spec.reply ? replySource(field).length > 0 : !!spec.input.value.trim();
+    spec.button.disabled = busy || !ready;
+    spec.button.setAttribute('aria-busy', busy ? 'true' : 'false');
+  }
+
+  function dialogFieldOpen(toggle, field) {
+    return !!(toggle && toggle.checked && !toggle.disabled && field && !field.hidden);
+  }
+
+  function nodeReplyText(node) {
+    if (!node) {
+      return '';
+    }
+    const quote = node.querySelector('.quote');
+    if (quote && quote.textContent.trim()) {
+      return quote.textContent.trim();
+    }
+    const talk = node.querySelector('.talk-text');
+    return talk ? talk.textContent.trim() : '';
+  }
+
+  function replySource(field) {
+    if (field === 'talk') {
+      if (dialogFieldOpen(talkDialog, talkDialogField)) {
+        return talkDialogInput ? talkDialogInput.value.trim() : '';
+      }
+      return replyTargets
+        .map((item) => nodeReplyText(channelNode(item.id)))
+        .filter((text) => text.length > 0)
+        .join('\n\n');
+    }
+    if (field === 'fix') {
+      if (dialogFieldOpen(fixDialogToggle, fixDialogField)) {
+        return fixDialogInput ? fixDialogInput.value.trim() : '';
+      }
+      return fixReportsText();
+    }
+    return '';
+  }
+
+  function fixReportsText() {
+    const chip = releaseById.get(fixEditId);
+    const reports = chip && chip.release && Array.isArray(chip.release.reports) ? chip.release.reports : [];
+    const parts = [];
+    reports.forEach((report) => {
+      const recordId = String(report.reportId || '').trim();
+      if (!recordId) {
+        return;
+      }
+      const node = Array.from(chips.querySelectorAll(':scope > .report')).find((item) => {
+        const badge = item.querySelector('.pill-id');
+        return !!badge && badge.title === recordId;
+      });
+      const text = nodeReplyText(node);
+      if (text) {
+        parts.push(text);
+      }
+    });
+    return parts.join('\n\n');
+  }
+
+  function closeTextMenus() {
+    if (textMenu) {
+      textMenu.hidden = true;
+      textMenu.dataset.field = '';
+    }
+    if (textToneMenu) {
+      textToneMenu.hidden = true;
+    }
+  }
+
+  function placeMenu(menu, x, y) {
+    menu.hidden = false;
+    menu.style.left = '0px';
+    menu.style.top = '0px';
+    const rect = menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, window.innerWidth - rect.width - 8));
+    const top = Math.max(8, Math.min(y, window.innerHeight - rect.height - 8));
+    menu.style.left = left + 'px';
+    menu.style.top = top + 'px';
+  }
+
+  function openTextMenu(button) {
+    if (!textMenu || button.disabled) {
+      return;
+    }
+    const field = button.dataset.field || '';
+    if (!textFields[field]) {
+      return;
+    }
+    if (textToneMenu) {
+      textToneMenu.hidden = true;
+    }
+    textMenu.dataset.field = field;
+    const reply = textFields[field].reply === true;
+    textMenu.querySelectorAll('[data-action]').forEach((item) => {
+      item.disabled = reply && item.dataset.action !== 'suggest';
+    });
+    const rect = button.getBoundingClientRect();
+    placeMenu(textMenu, rect.left, rect.bottom + 4);
+  }
+
+  function openToneMenu(anchor) {
+    if (!textToneMenu || !anchor) {
+      return;
+    }
+    const rect = anchor.getBoundingClientRect();
+    textToneMenu.hidden = false;
+    textToneMenu.style.left = '0px';
+    textToneMenu.style.top = '0px';
+    const box = textToneMenu.getBoundingClientRect();
+    let left = rect.right + 4;
+    if (left + box.width > window.innerWidth - 8) {
+      left = Math.max(8, rect.left - box.width - 4);
+    }
+    const top = Math.max(8, Math.min(rect.top, window.innerHeight - box.height - 8));
+    textToneMenu.style.left = left + 'px';
+    textToneMenu.style.top = top + 'px';
+  }
+
+  function startRewrite(field, action, tone) {
+    const spec = textFields[field];
+    if (!spec || !spec.input || textBusy.has(field)) {
+      return;
+    }
+    const reply = spec.reply === true;
+    if (reply && action !== 'suggest') {
+      return;
+    }
+    const text = reply ? replySource(field) : spec.input.value.trim();
+    if (!text) {
+      return;
+    }
+    textRunId[field] += 1;
+    textBusy.add(field);
+    syncSpark(field);
+    closeTextMenus();
+    const message = {
+      type: 'rewrite',
+      field: field,
+      id: textRunId[field],
+      action: action,
+      text: text,
+    };
+    if (reply) {
+      textVariant[field] += 1;
+      message.mode = 'reply';
+      message.variant = textVariant[field];
+      const previous = spec.input.value.trim();
+      if (previous) {
+        message.previous = previous;
+      }
+    }
+    if (tone) {
+      message.tone = tone;
+    }
+    vscode.postMessage(message);
+  }
+
+  function finishRewrite(message) {
+    const field = typeof message.field === 'string' ? message.field : '';
+    const spec = textFields[field];
+    if (!spec || message.id !== textRunId[field]) {
+      return;
+    }
+    textBusy.delete(field);
+    if (message.ok === true && spec.input && typeof message.text === 'string') {
+      spec.input.disabled = false;
+      spec.input.value = message.text;
+      spec.input.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
+    syncSpark(field);
+    if (typeof message.notice === 'string' && message.notice) {
+      showNotice(message.notice, 'error');
+    }
   }
 
   function paintTalkSend() {
@@ -2530,6 +2764,8 @@
     if (on) {
       resizeDialog();
     }
+    syncSpark('talk-dialog');
+    syncSpark('talk');
   }
 
   function syncPublishAvailability() {
@@ -2592,7 +2828,18 @@
     resizeField(talkDialogInput, talkDialogBar, talkDialogThumb, 8);
   }
 
+  function dropRewrite(field) {
+    if (!textBusy.has(field)) {
+      return;
+    }
+    textRunId[field] += 1;
+    textBusy.delete(field);
+    syncSpark(field);
+  }
+
   function clearTalk() {
+    dropRewrite('talk');
+    dropRewrite('talk-dialog');
     replyTargets = [];
     if (talkInput) {
       talkInput.value = '';
@@ -4121,29 +4368,39 @@
     const nextMessages = message.showMessages !== false;
     const nextAndroid = message.showAndroid !== false;
     const nextIos = message.showIos !== false;
+    const nextWithoutTask = message.onlyWithoutTask === true;
+    const nextWithoutFix = message.onlyWithoutFix === true;
     const appliedChanged =
       nextErrors !== showErrors ||
       nextIdeas !== showIdeas ||
       nextMessages !== showMessages ||
       nextAndroid !== showAndroid ||
-      nextIos !== showIos;
+      nextIos !== showIos ||
+      nextWithoutTask !== onlyWithoutTask ||
+      nextWithoutFix !== onlyWithoutFix;
     const draftClean =
       draftErrors === showErrors &&
       draftIdeas === showIdeas &&
       draftMessages === showMessages &&
       draftAndroid === showAndroid &&
-      draftIos === showIos;
+      draftIos === showIos &&
+      draftWithoutTask === onlyWithoutTask &&
+      draftWithoutFix === onlyWithoutFix;
     showErrors = nextErrors;
     showIdeas = nextIdeas;
     showMessages = nextMessages;
     showAndroid = nextAndroid;
     showIos = nextIos;
+    onlyWithoutTask = nextWithoutTask;
+    onlyWithoutFix = nextWithoutFix;
     if (appliedChanged || draftClean) {
       draftErrors = showErrors;
       draftIdeas = showIdeas;
       draftMessages = showMessages;
       draftAndroid = showAndroid;
       draftIos = showIos;
+      draftWithoutTask = onlyWithoutTask;
+      draftWithoutFix = onlyWithoutFix;
     }
     applyFonts(message.fonts);
     applyPageSizes(message);
@@ -4326,6 +4583,10 @@
     if (fixMenu && !fixMenu.hidden && !fixMenu.contains(target)) {
       closeFixMenu();
     }
+    const inTextMenu = (textMenu && textMenu.contains(target)) || (textToneMenu && textToneMenu.contains(target));
+    if (!inTextMenu && ((textMenu && !textMenu.hidden) || (textToneMenu && !textToneMenu.hidden))) {
+      closeTextMenus();
+    }
     const inTaskMenu = taskMenu && taskMenu.contains(target);
     if (taskMenu && !taskMenu.hidden && !inTaskMenu) {
       closeTaskMenu();
@@ -4339,6 +4600,64 @@
     if (pageLoadPanel && !pageLoadPanel.hidden && !pageLoadPanel.contains(target)) {
       closePageLoad();
     }
+  });
+
+  function focusedField() {
+    const active = document.activeElement;
+    if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) {
+      return active;
+    }
+    return null;
+  }
+
+  function selectAllInFocusedField() {
+    const field = focusedField();
+    if (!field || field.disabled || field.readOnly) {
+      return false;
+    }
+    field.select();
+    return true;
+  }
+
+  document.addEventListener(
+    'keydown',
+    (event) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) {
+        return;
+      }
+      if (event.key.toLowerCase() !== 'a') {
+        return;
+      }
+      if (!selectAllInFocusedField()) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+    },
+    true,
+  );
+
+  let clampingSelect = false;
+  document.addEventListener('selectionchange', () => {
+    if (clampingSelect) {
+      return;
+    }
+    const field = focusedField();
+    if (!field) {
+      return;
+    }
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (field.contains(range.startContainer) && field.contains(range.endContainer)) {
+      return;
+    }
+    clampingSelect = true;
+    field.select();
+    sel.removeAllRanges();
+    clampingSelect = false;
   });
 
   document.addEventListener('keydown', (event) => {
@@ -4355,6 +4674,10 @@
     }
     if (taskMenu && !taskMenu.hidden) {
       closeTaskMenu();
+      return;
+    }
+    if ((textToneMenu && !textToneMenu.hidden) || (textMenu && !textMenu.hidden)) {
+      closeTextMenus();
       return;
     }
     if (fixMenu && !fixMenu.hidden) {
@@ -4845,6 +5168,16 @@
     paintToneFilters();
   });
 
+  filterWithoutTask.addEventListener('click', () => {
+    draftWithoutTask = !draftWithoutTask;
+    paintToneFilters();
+  });
+
+  filterWithoutFix.addEventListener('click', () => {
+    draftWithoutFix = !draftWithoutFix;
+    paintToneFilters();
+  });
+
   filterApply.addEventListener('click', () => {
     commitFilters();
   });
@@ -4910,6 +5243,47 @@
     sendTalk();
   });
   talkInput?.addEventListener('input', () => syncTalk());
+  talkDialogInput?.addEventListener('input', () => {
+    resizeDialog();
+    syncSpark('talk-dialog');
+    syncSpark('talk');
+  });
+  document.querySelectorAll('.bf-text-spark').forEach((button) => {
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openTextMenu(button);
+    });
+  });
+  textMenu?.addEventListener('click', (event) => {
+    const target = event.target;
+    const item = target instanceof Element ? target.closest('[data-action]') : null;
+    if (!(item instanceof HTMLButtonElement) || !textMenu) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    const field = textMenu.dataset.field || '';
+    const action = item.dataset.action || '';
+    if (item.disabled) {
+      return;
+    }
+    if (action === 'suggest') {
+      openToneMenu(item);
+      return;
+    }
+    startRewrite(field, action);
+  });
+  textToneMenu?.addEventListener('click', (event) => {
+    const target = event.target;
+    const item = target instanceof Element ? target.closest('[data-tone]') : null;
+    if (!(item instanceof HTMLButtonElement) || !textMenu) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    startRewrite(textMenu.dataset.field || '', 'suggest', item.dataset.tone || '');
+  });
   talkInput?.addEventListener('scroll', () => {
     if (talkBar && talkThumb) {
       updateOverlay(talkInput, talkBar, talkThumb);
@@ -5012,6 +5386,8 @@
       fixDialogInput.value = fixEditSavedDialog;
       resizeFixDialog();
     }
+    syncSpark('fix-dialog');
+    syncSpark('fix');
   });
   fixInput?.addEventListener('input', () => {
     resizeFix();
@@ -5028,7 +5404,11 @@
       updateOverlay(fixInput, fixBar, fixThumb);
     }
   });
-  fixDialogInput?.addEventListener('input', () => resizeFixDialog());
+  fixDialogInput?.addEventListener('input', () => {
+    resizeFixDialog();
+    syncSpark('fix-dialog');
+    syncSpark('fix');
+  });
   fixDialogInput?.addEventListener('scroll', () => {
     if (fixDialogInput && fixDialogBar && fixDialogThumb) {
       updateOverlay(fixDialogInput, fixDialogBar, fixDialogThumb);
@@ -5155,6 +5535,8 @@
     if (fixEditBusy) {
       return;
     }
+    dropRewrite('fix');
+    dropRewrite('fix-dialog');
     fixEditId = '';
     fixEditSavedDialog = '';
     if (fixEditForm) {
@@ -5187,6 +5569,8 @@
       return;
     }
     fixSend.disabled = fixEditBusy || !fixInput.value.trim();
+    syncSpark('fix');
+    syncSpark('fix-dialog');
   }
 
   function paintFixSend() {
@@ -5520,6 +5904,10 @@
       if (typeof message.notice === 'string' && message.notice) {
         showNotice(message.notice, 'error');
       }
+      return;
+    }
+    if (message.type === 'rewriteResult') {
+      finishRewrite(message);
       return;
     }
     if (message.type === 'sendResult' && message.task === true) {

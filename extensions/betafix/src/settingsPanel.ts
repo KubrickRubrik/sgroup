@@ -10,6 +10,7 @@ import {
   POLL_MAX,
   POLL_MIN,
   POLL_STEP,
+  TEXT_MODEL_DEFAULT,
   type FontField,
   type PageSizeField,
   type PollField,
@@ -60,6 +61,10 @@ export class BetaSettings implements vscode.Disposable {
     private readonly onOpenLinks: (value: boolean) => void,
     private readonly onPageSize: (field: PageSizeField, value: number) => void,
     private readonly onOpenTaskLinks: (value: boolean) => void,
+    private readonly onTextModel: (value: string) => void,
+    private readonly onTextSkillPath: (value: string) => void,
+    private readonly onDownloadSkill: () => void,
+    private readonly onListDir: (seq: number, rel: string) => void,
   ) {}
 
   open(prefs: ProfilePrefs): void {
@@ -104,7 +109,18 @@ export class BetaSettings implements vscode.Disposable {
       fixesPageSize: prefs.fixesPageSize,
       openLinksInCursor: prefs.openLinksInCursor,
       openTaskLinksInIde: prefs.openTaskLinksInIde,
+      textModel: prefs.textModel,
+      textSkillPath: prefs.textSkillPath,
     });
+  }
+
+  showDir(message: {
+    seq: number;
+    relDir: string;
+    entries: { name: string; relPath: string; isDir: boolean }[];
+    error?: string;
+  }): void {
+    void this.panel?.webview.postMessage({ type: 'projectDir', ...message });
   }
 
   dispose(): void {
@@ -148,6 +164,22 @@ export class BetaSettings implements vscode.Disposable {
     }
     if (row.type === 'setOpenTaskLinksInIde' && typeof row.value === 'boolean') {
       this.onOpenTaskLinks(row.value);
+      return;
+    }
+    if (row.type === 'setTextModel' && typeof row.value === 'string') {
+      this.onTextModel(row.value);
+      return;
+    }
+    if (row.type === 'setTextSkillPath' && typeof row.value === 'string') {
+      this.onTextSkillPath(row.value);
+      return;
+    }
+    if (row.type === 'downloadSkill') {
+      this.onDownloadSkill();
+      return;
+    }
+    if (row.type === 'listProjectDir' && typeof row.seq === 'number') {
+      this.onListDir(row.seq, typeof row.rel === 'string' ? row.rel : '');
     }
   }
 }
@@ -241,6 +273,191 @@ function html(): string {
       font-size: 0.9em;
       margin: -4px 0 14px;
     }
+    input[type="text"] {
+      background: var(--vscode-input-background);
+      border: 1px solid var(--vscode-input-border, transparent);
+      border-radius: 2px;
+      color: var(--vscode-input-foreground);
+      font: inherit;
+      min-width: 0;
+      padding: 4px 6px;
+      width: 100%;
+    }
+    .path-browse, .text-download {
+      background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+      border: none;
+      border-radius: 2px;
+      color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+      cursor: pointer;
+      font: inherit;
+    }
+    .path-browse {
+      height: 26px;
+      justify-self: start;
+      width: 32px;
+    }
+    .text-download {
+      justify-self: start;
+      padding: 4px 10px;
+    }
+    .path-browse:hover, .text-download:hover {
+      background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
+    }
+    .path-nav {
+      align-items: flex-start;
+      background: rgba(0, 0, 0, 0.35);
+      box-sizing: border-box;
+      display: flex;
+      inset: 0;
+      justify-content: center;
+      padding: 48px 16px 16px;
+      position: fixed;
+      z-index: 60;
+    }
+    .path-nav[hidden] { display: none; }
+    .path-nav-panel {
+      background: var(--vscode-editor-background);
+      border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #444));
+      border-radius: 6px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+      box-sizing: border-box;
+      display: flex;
+      flex-direction: column;
+      max-height: min(520px, calc(100vh - 64px));
+      width: min(480px, 100%);
+    }
+    .path-nav-title {
+      font-size: 0.95em;
+      font-weight: 600;
+      margin: 0;
+      padding: 12px 12px 0;
+    }
+    .path-nav-bar {
+      align-items: center;
+      display: flex;
+      gap: 6px;
+      padding: 8px 8px 6px;
+    }
+    .path-nav-icon {
+      align-items: center;
+      background: transparent;
+      border: none;
+      border-radius: 3px;
+      color: var(--vscode-foreground);
+      cursor: pointer;
+      display: flex;
+      flex: 0 0 auto;
+      font: inherit;
+      height: 26px;
+      justify-content: center;
+      padding: 0;
+      width: 26px;
+    }
+    .path-nav-icon:hover:not(:disabled) {
+      background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+    }
+    .path-nav-icon:disabled { cursor: default; opacity: 0.35; }
+    .path-nav-crumbs {
+      display: flex;
+      flex: 1;
+      flex-wrap: wrap;
+      gap: 2px;
+      min-width: 0;
+    }
+    .path-crumb {
+      background: transparent;
+      border: none;
+      border-radius: 3px;
+      color: var(--vscode-textLink-foreground);
+      cursor: pointer;
+      font: inherit;
+      max-width: 100%;
+      overflow: hidden;
+      padding: 2px 4px;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .path-crumb:hover {
+      background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+    }
+    .path-crumb-sep { color: var(--vscode-descriptionForeground); padding: 2px 0; }
+    .path-nav-body { display: flex; flex: 1; min-height: 160px; position: relative; }
+    .path-nav-list {
+      flex: 1;
+      min-height: 160px;
+      outline: none;
+      overflow: auto;
+      padding: 0 4px 4px;
+      scrollbar-width: none;
+    }
+    .path-nav-list::-webkit-scrollbar { display: none; }
+    .path-nav-scroll {
+      bottom: 0;
+      pointer-events: none;
+      position: absolute;
+      right: 0;
+      top: 0;
+      width: 4px;
+    }
+    .path-nav-scroll[hidden] { display: none; }
+    .path-nav-thumb {
+      background: var(--vscode-scrollbarSlider-background);
+      border-radius: 2px;
+      width: 4px;
+    }
+    .path-nav-empty { color: var(--vscode-descriptionForeground); margin: 12px 8px; }
+    .path-nav-row { align-items: center; display: flex; gap: 2px; }
+    .path-nav-row:hover {
+      background: color-mix(in srgb, var(--vscode-list-hoverBackground) 70%, transparent);
+    }
+    .path-nav-open {
+      align-items: center;
+      background: transparent;
+      border: none;
+      color: var(--vscode-foreground);
+      cursor: pointer;
+      display: flex;
+      flex: 1;
+      font: inherit;
+      gap: 6px;
+      min-width: 0;
+      padding: 5px 8px;
+      text-align: left;
+    }
+    .path-nav-mark { color: var(--vscode-descriptionForeground); flex: 0 0 0.8em; text-align: center; }
+    .path-nav-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .path-nav-pick {
+      background: transparent;
+      border: none;
+      border-radius: 3px;
+      color: var(--vscode-foreground);
+      cursor: pointer;
+      flex: 0 0 auto;
+      font: inherit;
+      height: 24px;
+      margin-right: 4px;
+      padding: 0 6px;
+    }
+    .path-nav-pick:hover {
+      background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+    }
+    .path-nav-foot {
+      border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #444));
+      padding: 8px;
+    }
+    .path-nav-foot button {
+      background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+      border: none;
+      border-radius: 2px;
+      color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+      cursor: pointer;
+      font: inherit;
+      padding: 4px 10px;
+      width: 100%;
+    }
+    .path-nav-foot button:hover {
+      background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
+    }
   </style>
 </head>
 <body>
@@ -264,7 +481,43 @@ function html(): string {
       <input id="openTaskLinksInIde" type="checkbox">
       <span class="value" data-for="openTaskLinksInIde">выкл</span>
     </div>
+    <section>
+      <h2>Текст</h2>
+      <div class="row">
+        <label for="textModel">Какую модель использовать</label>
+        <input id="textModel" type="text" spellcheck="false" autocapitalize="none" autocomplete="off" value="${TEXT_MODEL_DEFAULT}">
+        <span></span>
+      </div>
+      <div class="row">
+        <label for="textSkillPath">Путь к скиллу</label>
+        <input id="textSkillPath" type="text" spellcheck="false">
+        <button type="button" id="browse-text-skill" class="path-browse" aria-label="Обзор в проекте" title="Обзор в проекте">…</button>
+      </div>
+      <div class="row">
+        <span></span>
+        <button type="button" id="download-text-skill" class="text-download">Скачать скилл</button>
+        <span></span>
+      </div>
+      <p class="note">По умолчанию ${TEXT_MODEL_DEFAULT}. Скачивание создаёт папку betafix-text и SKILL.md и не заполняет путь.</p>
+    </section>
   </main>
+  <div id="path-nav" class="path-nav" hidden>
+    <div class="path-nav-panel" role="dialog" aria-modal="true">
+      <h3 id="path-nav-title" class="path-nav-title">Путь к скиллу</h3>
+      <div class="path-nav-bar">
+        <button type="button" id="path-nav-up" class="path-nav-icon" aria-label="Наверх" title="Наверх">↑</button>
+        <div id="path-nav-crumbs" class="path-nav-crumbs"></div>
+        <button type="button" id="path-nav-close" class="path-nav-icon" aria-label="Закрыть" title="Закрыть">×</button>
+      </div>
+      <div class="path-nav-body">
+        <div id="path-nav-list" class="path-nav-list" tabindex="-1"></div>
+        <div id="path-nav-bar" class="path-nav-scroll" hidden><div id="path-nav-thumb" class="path-nav-thumb"></div></div>
+      </div>
+      <div class="path-nav-foot">
+        <button type="button" id="path-nav-pick-dir">Выбрать эту папку</button>
+      </div>
+    </div>
+  </div>
   <div id="bar" class="bf-overlay" hidden><div id="thumb" class="bf-overlay-thumb"></div></div>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
@@ -287,6 +540,18 @@ function html(): string {
     const openLinksLabel = document.querySelector('[data-for="openLinksInCursor"]');
     const openTaskLinks = document.getElementById('openTaskLinksInIde');
     const openTaskLinksLabel = document.querySelector('[data-for="openTaskLinksInIde"]');
+    const textModel = document.getElementById('textModel');
+    const textSkillPath = document.getElementById('textSkillPath');
+    const pathNav = document.getElementById('path-nav');
+    const pathNavList = document.getElementById('path-nav-list');
+    const pathNavBar = document.getElementById('path-nav-bar');
+    const pathNavThumb = document.getElementById('path-nav-thumb');
+    const pathNavUp = document.getElementById('path-nav-up');
+    const pathNavCrumbs = document.getElementById('path-nav-crumbs');
+    const pathNavClose = document.getElementById('path-nav-close');
+    const pathNavPickDir = document.getElementById('path-nav-pick-dir');
+    let browseSeq = 0;
+    let navRel = '';
 
     function paint(fonts) {
       fields.concat(polls, loads).forEach((field) => {
@@ -304,6 +569,12 @@ function html(): string {
       if (typeof fonts.openTaskLinksInIde === 'boolean' && openTaskLinks) {
         openTaskLinks.checked = fonts.openTaskLinksInIde;
         if (openTaskLinksLabel) openTaskLinksLabel.textContent = fonts.openTaskLinksInIde ? 'вкл' : 'выкл';
+      }
+      if (typeof fonts.textModel === 'string' && textModel && document.activeElement !== textModel) {
+        textModel.value = fonts.textModel;
+      }
+      if (typeof fonts.textSkillPath === 'string' && textSkillPath && document.activeElement !== textSkillPath) {
+        textSkillPath.value = fonts.textSkillPath;
       }
     }
 
@@ -359,9 +630,148 @@ function html(): string {
       vscode.postMessage({ type: 'setOpenTaskLinksInIde', value: openTaskLinks.checked });
     });
 
+    function lowerModel() {
+      if (!textModel) return;
+      const next = textModel.value.toLowerCase();
+      if (next === textModel.value) return;
+      const start = textModel.selectionStart;
+      const end = textModel.selectionEnd;
+      textModel.value = next;
+      if (start !== null && end !== null) textModel.setSelectionRange(start, end);
+    }
+    textModel?.addEventListener('input', lowerModel);
+    textModel?.addEventListener('change', () => {
+      vscode.postMessage({ type: 'setTextModel', value: textModel.value });
+    });
+    textSkillPath?.addEventListener('change', () => {
+      vscode.postMessage({ type: 'setTextSkillPath', value: textSkillPath.value });
+    });
+    document.getElementById('download-text-skill')?.addEventListener('click', () => {
+      vscode.postMessage({ type: 'downloadSkill' });
+    });
+
+    function closePathNav() {
+      if (pathNav) pathNav.hidden = true;
+    }
+    function requestDir(rel) {
+      browseSeq += 1;
+      navRel = rel || '';
+      vscode.postMessage({ type: 'listProjectDir', seq: browseSeq, rel: navRel });
+    }
+    function choosePath(rel) {
+      if (!textSkillPath) return;
+      textSkillPath.value = rel || '.';
+      closePathNav();
+      textSkillPath.dispatchEvent(new Event('change'));
+    }
+    function updatePathBar() {
+      if (!pathNavList || !pathNavBar || !pathNavThumb) return;
+      const overflow = pathNavList.scrollHeight - pathNavList.clientHeight;
+      if (overflow <= 1) {
+        pathNavBar.hidden = true;
+        return;
+      }
+      pathNavBar.hidden = false;
+      const track = pathNavBar.clientHeight;
+      const thumbHeight = Math.max(16, (pathNavList.clientHeight / pathNavList.scrollHeight) * track);
+      const maxTop = Math.max(0, track - thumbHeight);
+      const top = (pathNavList.scrollTop / overflow) * maxTop;
+      pathNavThumb.style.height = thumbHeight + 'px';
+      pathNavThumb.style.transform = 'translateY(' + top + 'px)';
+    }
+    function renderPathNav(payload) {
+      navRel = payload && typeof payload.relDir === 'string' ? payload.relDir : '';
+      if (pathNavUp) pathNavUp.disabled = !navRel;
+      if (pathNavCrumbs) {
+        pathNavCrumbs.replaceChildren();
+        const rootBtn = document.createElement('button');
+        rootBtn.type = 'button';
+        rootBtn.className = 'path-crumb';
+        rootBtn.textContent = 'корень проекта';
+        rootBtn.addEventListener('click', () => requestDir(''));
+        pathNavCrumbs.append(rootBtn);
+        if (navRel) {
+          let acc = '';
+          for (const part of navRel.split('/')) {
+            acc = acc ? acc + '/' + part : part;
+            const sep = document.createElement('span');
+            sep.className = 'path-crumb-sep';
+            sep.textContent = '/';
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'path-crumb';
+            btn.textContent = part;
+            const target = acc;
+            btn.addEventListener('click', () => requestDir(target));
+            pathNavCrumbs.append(sep, btn);
+          }
+        }
+      }
+      if (!pathNavList) return;
+      pathNavList.replaceChildren();
+      const entries = payload && Array.isArray(payload.entries) ? payload.entries : [];
+      if (payload && payload.error) {
+        const note = document.createElement('p');
+        note.className = 'path-nav-empty';
+        note.textContent = 'Не удалось прочитать папку';
+        pathNavList.append(note);
+      } else if (entries.length === 0) {
+        const note = document.createElement('p');
+        note.className = 'path-nav-empty';
+        note.textContent = 'Папка пуста';
+        pathNavList.append(note);
+      }
+      for (const entry of entries) {
+        const row = document.createElement('div');
+        row.className = 'path-nav-row';
+        const open = document.createElement('button');
+        open.type = 'button';
+        open.className = 'path-nav-open';
+        const mark = document.createElement('span');
+        mark.className = 'path-nav-mark';
+        mark.textContent = entry.isDir ? '▸' : '';
+        const name = document.createElement('span');
+        name.className = 'path-nav-name';
+        name.textContent = entry.name;
+        open.append(mark, name);
+        if (entry.isDir) {
+          open.addEventListener('click', () => requestDir(entry.relPath));
+          const pick = document.createElement('button');
+          pick.type = 'button';
+          pick.className = 'path-nav-pick';
+          pick.textContent = 'Выбрать';
+          pick.addEventListener('click', () => choosePath(entry.relPath));
+          row.append(open, pick);
+        } else {
+          open.addEventListener('click', () => choosePath(entry.relPath));
+          row.append(open);
+        }
+        pathNavList.append(row);
+      }
+      updatePathBar();
+      requestAnimationFrame(updatePathBar);
+    }
+    document.getElementById('browse-text-skill')?.addEventListener('click', () => {
+      if (pathNav) pathNav.hidden = false;
+      requestDir(textSkillPath ? textSkillPath.value : '');
+    });
+    pathNavUp?.addEventListener('click', () => {
+      requestDir(navRel.includes('/') ? navRel.slice(0, navRel.lastIndexOf('/')) : '');
+    });
+    pathNavClose?.addEventListener('click', closePathNav);
+    pathNavPickDir?.addEventListener('click', () => choosePath(navRel));
+    pathNav?.addEventListener('click', (event) => {
+      if (event.target === pathNav) closePathNav();
+    });
+    pathNavList?.addEventListener('scroll', updatePathBar);
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && pathNav && !pathNav.hidden) closePathNav();
+    });
+
     window.addEventListener('message', (event) => {
       const message = event.data;
       if (message && message.type === 'fonts') paint(message);
+      if (message && message.type === 'projectDir' && message.seq === browseSeq) renderPathNav(message);
     });
     scroll.addEventListener('scroll', updateBar);
     window.addEventListener('resize', updateBar);
