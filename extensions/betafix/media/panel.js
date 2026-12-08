@@ -1665,6 +1665,36 @@
     return match ? match[1] : '';
   }
 
+  const TASK_ISSUE_KEY = /^[A-Z][A-Z0-9]+-\d+$/i;
+
+  function taskIssueKey(url) {
+    const raw = String(url || '').trim();
+    if (!raw) {
+      return '';
+    }
+    try {
+      const parts = new URL(raw).pathname.split('/').filter(Boolean);
+      const browse = parts.lastIndexOf('browse');
+      if (browse >= 0 && parts[browse + 1] && TASK_ISSUE_KEY.test(parts[browse + 1])) {
+        return parts[browse + 1].toUpperCase();
+      }
+      for (let i = parts.length - 1; i >= 0; i -= 1) {
+        if (TASK_ISSUE_KEY.test(parts[i])) {
+          return parts[i].toUpperCase();
+        }
+      }
+    } catch {
+      // not an absolute URL
+    }
+    const tail = raw.match(/([A-Z][A-Z0-9]+-\d+)(?:\?|#|\/|$)/i);
+    return tail ? tail[1].toUpperCase() : '';
+  }
+
+  function taskChipLabel(url) {
+    const key = taskIssueKey(url);
+    return key || 'задача';
+  }
+
   function isTaskUrl(value) {
     const url = String(value || '').trim();
     return /^https?:\/\/\S+$/i.test(url) && !url.includes(')');
@@ -1730,7 +1760,7 @@
     plate.append(taskIcon());
     const label = document.createElement('span');
     label.className = 'talk-task-label';
-    label.textContent = 'задача';
+    label.textContent = taskChipLabel(url);
     const face = document.createElement('span');
     face.className = 'talk-task-face';
     face.append(avatarNode(reply.avatar));
