@@ -39,6 +39,14 @@ export interface DiscordEmbed {
   fields: { name: string; value: string }[];
 }
 
+export interface ChipMedia {
+  url: string;
+  kind: 'image' | 'video';
+  /** Discord thumbnail for a video square. Empty when the square is an icon. */
+  poster: string;
+  host: 'discord';
+}
+
 export interface Chip {
   id: string;
   title: string;
@@ -60,6 +68,8 @@ export interface Chip {
   name: string;
   avatar: string;
   text: string;
+  /** Pictures and videos on an error or idea chip. Empty for talk and release chips. */
+  media: ChipMedia[];
   release?: ReleaseFix;
 }
 
@@ -2202,6 +2212,7 @@ function talkChip(id: string, face: DiscordFace, text: string, timestamp: string
     name: face.name,
     avatar: face.avatar,
     text,
+    media: [],
   };
 }
 
@@ -2332,6 +2343,178 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+const IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'avif']);
+const VIDEO_EXT = new Set(['mp4', 'webm', 'mov', 'm4v', 'ogg', 'ogv']);
+
+interface MediaFile {
+  filename: string;
+  url: string;
+  kind: 'image' | 'video';
+  host: 'discord';
+}
+
+function chipMedia(embeds: unknown, attachments: unknown): ChipMedia[] {
+  const files = mediaFiles(attachments);
+  const byName = new Map<string, MediaFile>();
+  for (const file of files) {
+    const name = file.filename.trim();
+    if (name && !byName.has(name)) {
+      byName.set(name, file);
+    }
+  }
+  const seen = new Set<string>();
+  const media: ChipMedia[] = [];
+  const push = (item: ChipMedia): void => {
+    if (seen.has(item.url)) {
+      return;
+    }
+    seen.add(item.url);
+    media.push(item);
+  };
+  if (Array.isArray(embeds)) {
+    for (const embed of embeds) {
+      if (!isRecord(embed)) {
+        continue;
+      }
+      const poster = discordPoster(embed.thumbnail, byName);
+      const image = resolveMediaRef(mediaUrlOf(embed.image), byName);
+      if (image) {
+        push({ url: image.url, kind: 'image', poster: '', host: image.host });
+      }
+      const video = resolveMediaRef(mediaUrlOf(embed.video), byName);
+      if (video) {
+        push({
+          url: video.url,
+          kind: 'video',
+          poster: video.host === 'discord' ? poster : '',
+          host: video.host,
+        });
+      }
+    }
+  }
+  for (const file of files) {
+    push({ url: file.url, kind: file.kind, poster: '', host: file.host });
+  }
+  return media;
+}
+
+function mediaFiles(value: unknown): MediaFile[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const files: MediaFile[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) {
+      continue;
+    }
+    const url = httpsMediaUrl(item.url);
+    if (!url) {
+      continue;
+    }
+    const host = mediaHost(url);
+    if (!host) {
+      continue;
+    }
+    const filename = typeof item.filename === 'string' ? item.filename : '';
+    const contentType = typeof item.content_type === 'string' ? item.content_type : '';
+    const kind = mediaKind(contentType, filename || url);
+    if (!kind) {
+      continue;
+    }
+    files.push({ filename, url, kind, host });
+  }
+  return files;
+}
+
+function mediaUrlOf(value: unknown): string {
+  if (!isRecord(value)) {
+    return '';
+  }
+  return typeof value.url === 'string' ? value.url.trim() : '';
+}
+
+function resolveMediaRef(
+  raw: string,
+  files: Map<string, MediaFile>,
+): { url: string; host: 'discord' } | undefined {
+  const direct = httpsMediaUrl(raw);
+  if (direct) {
+    const host = mediaHost(direct);
+    return host ? { url: direct, host } : undefined;
+  }
+  const name = attachmentName(raw);
+  if (!name) {
+    return undefined;
+  }
+  const file = files.get(name);
+  return file ? { url: file.url, host: file.host } : undefined;
+}
+
+function discordPoster(value: unknown, files: Map<string, MediaFile>): string {
+  const resolved = resolveMediaRef(mediaUrlOf(value), files);
+  return resolved && resolved.host === 'discord' ? resolved.url : '';
+}
+
+function attachmentName(url: string): string {
+  const match = /^attachment:\/\/(\S+)$/.exec(url.trim());
+  if (!match) {
+    return '';
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function httpsMediaUrl(value: unknown): string {
+  return typeof value === 'string' && /^https:\/\/\S+$/.test(value.trim()) ? value.trim() : '';
+}
+
+function mediaHost(url: string): 'discord' | '' {
+  let hostname = '';
+  try {
+    hostname = new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+  if (hostname === 'discordapp.com' || hostname.endsWith('.discordapp.com')) {
+    return 'discord';
+  }
+  if (hostname === 'discordapp.net' || hostname.endsWith('.discordapp.net')) {
+    return 'discord';
+  }
+  return '';
+}
+
+function mediaKind(contentType: string, name: string): 'image' | 'video' | '' {
+  const type = contentType.toLowerCase().split(';')[0].trim();
+  if (type.startsWith('image/')) {
+    return 'image';
+  }
+  if (type.startsWith('video/')) {
+    return 'video';
+  }
+  const ext = mediaExtension(name);
+  if (IMAGE_EXT.has(ext)) {
+    return 'image';
+  }
+  if (VIDEO_EXT.has(ext)) {
+    return 'video';
+  }
+  return '';
+}
+
+function mediaExtension(name: string): string {
+  const path = name.split(/[?#]/)[0] ?? '';
+  const base = path.split(/[/\\]/).pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot < 0 || dot === base.length - 1) {
+    return '';
+  }
+  return base.slice(dot + 1).toLowerCase();
+}
+
 function asChip(value: unknown): Chip | undefined {
   if (typeof value !== 'object' || value === null) {
     return undefined;
@@ -2341,6 +2524,7 @@ function asChip(value: unknown): Chip | undefined {
     timestamp?: unknown;
     content?: unknown;
     embeds?: unknown;
+    attachments?: unknown;
     thread?: unknown;
     webhook_id?: unknown;
     author?: unknown;
@@ -2377,6 +2561,7 @@ function asChip(value: unknown): Chip | undefined {
       name: '',
       avatar: '',
       text: '',
+      media: chipMedia(row.embeds, row.attachments),
     };
   }
   const reply = asReply(value);
@@ -2403,6 +2588,7 @@ function asChip(value: unknown): Chip | undefined {
     name: reply.name,
     avatar: reply.avatar,
     text: reply.text,
+    media: [],
   };
 }
 
@@ -2440,6 +2626,7 @@ function releaseChip(row: {
     name: webhook ? faceName : ownerName,
     avatar: webhook ? author.avatar : '',
     text: typeof row.content === 'string' ? row.content : '',
+    media: [],
     release: {
       n: releaseNumberOf(parsedField(fields, 'n')),
       ownerName,

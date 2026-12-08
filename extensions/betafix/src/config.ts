@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
 import type { DiscordFace, DiscordHook } from './discord';
+import { storedEpic, type JiraEpicRef } from './jira';
 import type { AdminProfile, ProjectRow, RuleRow } from './supabase';
 
 const FONT_MIN = 0.6;
@@ -53,6 +54,8 @@ export interface BetaConfig {
   profiles: Record<string, ProfilePrefs>;
   /** Incoming webhooks keyed by the parent channel id. */
   hooks: Record<string, DiscordHook>;
+  /** Epics chosen from Jira search. Name and browse link, one list for the folder. */
+  jiraEpics: JiraEpicRef[];
 }
 
 export interface StoredSession {
@@ -63,6 +66,7 @@ export interface StoredSession {
   projectTitle: string;
   profiles: Record<string, ProfilePrefs>;
   hooks: Record<string, DiscordHook>;
+  jiraEpics: JiraEpicRef[];
 }
 
 export type FontField = 'fontPage' | 'fontChip' | 'fontQuote' | 'fontScale';
@@ -191,6 +195,7 @@ export async function readConfig(folder: vscode.Uri): Promise<StoredSession | un
       projectTitle: readActiveProjectTitle(row),
       profiles: readProfiles(row.profiles),
       hooks: readHooks(row.hooks),
+      jiraEpics: readJiraEpics(row.jiraEpics),
     };
   } catch {
     return undefined;
@@ -315,6 +320,30 @@ function readFace(value: unknown): DiscordFace | null {
     return null;
   }
   return { id, name, avatar };
+}
+
+function readJiraEpics(value: unknown): JiraEpicRef[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const epics: JiraEpicRef[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    const row = asRecord(item);
+    if (!row || typeof row.name !== 'string' || typeof row.url !== 'string') {
+      continue;
+    }
+    const epic = storedEpic(row.name, row.url);
+    if (!epic || seen.has(epic.url)) {
+      continue;
+    }
+    seen.add(epic.url);
+    epics.push(epic);
+    if (epics.length >= 40) {
+      break;
+    }
+  }
+  return epics;
 }
 
 function readHooks(value: unknown): Record<string, DiscordHook> {

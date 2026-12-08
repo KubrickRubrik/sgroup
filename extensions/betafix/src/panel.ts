@@ -61,6 +61,22 @@ import {
   type PostedMessage,
   type Reply,
 } from './discord';
+import {
+  createIssue,
+  epicKeyFromUrl,
+  epicOnSite,
+  issueTypeForTone,
+  JIRA_EMAIL,
+  JIRA_SITE,
+  JIRA_TOKEN,
+  jiraEmail,
+  jiraSite,
+  jiraToken,
+  searchEpics,
+  type JiraAuth,
+  type JiraEpicHit,
+  type JiraEpicRef,
+} from './jira';
 import { adminSeal } from './seal';
 import { BetaSeal } from './sealPanel';
 import { listWorkspaceDirectory } from './projectNav';
@@ -92,6 +108,10 @@ import {
 const PUBLISHABLE_KEY = 'betafix.supabaseKey';
 /** Hex sha256 of the publishable key and password. Reopens the session on the next launch. */
 const ADMIN_SEAL = 'betafix.adminSeal';
+const JIRA_FIELDS = 'Нужны почта, API-токен и сайт https://…';
+const JIRA_SECRET = 'Не удалось сохранить доступ Jira';
+const JIRA_SITE_EPIC = 'Эпик не с этого сайта Jira';
+const JIRA_LEFT = 'Задача в Jira уже создана';
 const WRONG_CREDENTIALS = 'Неверный ключ или пароль';
 const WRONG_PASSWORD = 'Неверный пароль';
 const SHORT_PASSWORD = 'Пароль не короче 3 символов';
@@ -191,6 +211,15 @@ type ViewMessage =
   | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
   | { type: 'fixBody'; id: string; ok: false }
   | { type: 'sendResult'; accepted: boolean; notice?: string; task?: boolean; ticket?: number }
+  | { type: 'jiraAuth'; parentId: string; email: string; token: string; site: string }
+  | { type: 'jiraAuthResult'; ok: false; notice: string }
+  | { type: 'jiraCreate'; ok: false; notice: string }
+  | { type: 'jiraCreate'; ok: true; parentId: string; quote: string; tone: 'error' | 'idea'; epics: JiraEpicHit[] }
+  | { type: 'jiraSearch'; ticket: number; ok: true; epics: JiraEpicHit[] }
+  | { type: 'jiraSearch'; ticket: number; ok: false; notice: string }
+  | { type: 'jiraEpics'; epics: JiraEpicHit[] }
+  | { type: 'jiraResult'; accepted: boolean; notice?: string; ticket: number }
+  | { type: 'jiraNotice'; notice: string }
   | { type: 'enabledResult'; id: string; ok: boolean; enabled?: boolean; notice?: string }
   | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
   | { type: 'editResult'; id: string; ok: boolean; notice?: string; chip?: Chip }
@@ -309,6 +338,7 @@ class BetaSession implements vscode.Disposable {
   private session?: ReadySession;
   private profiles: Record<string, ProfilePrefs> = {};
   private hooks: Record<string, DiscordHook> = {};
+  private jiraEpics: JiraEpicRef[] = [];
   private prefs: ProfilePrefs = defaultPrefs();
   private deliveryNotice = '';
   private faceDetail = '';
@@ -362,6 +392,7 @@ class BetaSession implements vscode.Disposable {
     if (stored) {
       this.profiles = stored.profiles;
       this.hooks = stored.hooks;
+      this.jiraEpics = stored.jiraEpics;
       if (stored.key) {
         try {
           await this.secrets.store(PUBLISHABLE_KEY, stored.key);
@@ -530,7 +561,7 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (row.type === 'openSettings') {
-      this.openSettings();
+      await this.openSettings();
       return;
     }
     if (row.type === 'confirmOpenLinkUrl' && typeof row.url === 'string') {
@@ -612,6 +643,49 @@ class BetaSession implements vscode.Disposable {
     }
     if (row.type === 'deleteTaskLink' && typeof row.parentId === 'string' && typeof row.replyId === 'string') {
       await this.deleteTaskLink(row.parentId, row.replyId, typeof row.ticket === 'number' ? row.ticket : 0);
+      return;
+    }
+    if (row.type === 'openJiraCreate' && typeof row.parentId === 'string') {
+      await this.openJiraCreate(row.parentId);
+      return;
+    }
+    if (
+      row.type === 'saveJiraAuth' &&
+      typeof row.parentId === 'string' &&
+      typeof row.email === 'string' &&
+      typeof row.token === 'string' &&
+      typeof row.site === 'string'
+    ) {
+      await this.saveJiraSecrets(row.email, row.token, row.site, row.parentId);
+      return;
+    }
+    if (row.type === 'searchJiraEpics' && typeof row.query === 'string') {
+      await this.searchJiraEpics(row.query, typeof row.ticket === 'number' ? row.ticket : 0);
+      return;
+    }
+    if (row.type === 'rememberJiraEpic' && typeof row.name === 'string' && typeof row.url === 'string') {
+      await this.rememberJiraEpic(row.name, row.url);
+      return;
+    }
+    if (row.type === 'forgetJiraEpic' && typeof row.url === 'string') {
+      await this.forgetJiraEpic(row.url);
+      return;
+    }
+    if (
+      row.type === 'createJiraIssue' &&
+      typeof row.parentId === 'string' &&
+      typeof row.url === 'string' &&
+      typeof row.title === 'string' &&
+      typeof row.body === 'string'
+    ) {
+      await this.createJiraIssue(
+        row.parentId,
+        row.url,
+        row.title,
+        row.body,
+        typeof row.issueType === 'string' ? row.issueType : '',
+        typeof row.ticket === 'number' ? row.ticket : 0,
+      );
       return;
     }
     if (row.type === 'loadOlderReplies' && typeof row.id === 'string') {
@@ -739,6 +813,7 @@ class BetaSession implements vscode.Disposable {
     if (stored) {
       this.profiles = stored.profiles;
       this.hooks = stored.hooks;
+      this.jiraEpics = stored.jiraEpics;
     }
     const legacy = this.rememberedKey === publishable ? (stored?.activeProjectId ?? null) : null;
     this.key = publishable;
@@ -1746,7 +1821,7 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
-  private openSettings(): void {
+  private async openSettings(): Promise<void> {
     if (!this.session) {
       return;
     }
@@ -1779,9 +1854,19 @@ class BetaSession implements vscode.Disposable {
         (seq, rel) => {
           void this.listSettingsDir(seq, rel);
         },
+        (email, token, site) => {
+          this.chain = this.chain.then(() => this.saveJiraSecrets(email, token, site)).catch(() => undefined);
+        },
+        (url) => {
+          this.chain = this.chain.then(() => this.forgetJiraEpic(url)).catch(() => undefined);
+        },
       );
     }
-    this.settings.open(this.prefs);
+    const jira = await this.jiraSettingsView();
+    if (this.disposed) {
+      return;
+    }
+    this.settings.open(this.prefs, jira);
   }
 
   private async refreshAdmins(): Promise<void> {
@@ -2263,6 +2348,7 @@ class BetaSession implements vscode.Disposable {
       activeProjectId: this.prefs.activeProjectId,
       profiles: this.profiles,
       hooks: this.hooks,
+      jiraEpics: this.jiraEpics,
     };
     try {
       await writeConfig(this.folder, config);
@@ -3372,6 +3458,278 @@ class BetaSession implements vscode.Disposable {
     this.post({ type: 'sendResult', accepted, notice, task: true, ticket });
   }
 
+  private jiraResult(ticket: number, accepted: boolean, notice?: string): void {
+    if (this.disposed) {
+      return;
+    }
+    this.post({ type: 'jiraResult', accepted, notice, ticket });
+  }
+
+  private async readJiraFields(): Promise<{ email: string; token: string; site: string }> {
+    try {
+      const email = ((await this.secrets.get(JIRA_EMAIL)) ?? '').trim();
+      const token = ((await this.secrets.get(JIRA_TOKEN)) ?? '').trim();
+      const site = ((await this.secrets.get(JIRA_SITE)) ?? '').trim();
+      return { email, token, site };
+    } catch {
+      return { email: '', token: '', site: '' };
+    }
+  }
+
+  private async readJiraAuth(): Promise<JiraAuth | undefined> {
+    const fields = await this.readJiraFields();
+    const email = jiraEmail(fields.email);
+    const token = jiraToken(fields.token);
+    const site = jiraSite(fields.site);
+    if (!email || !token || !site) {
+      return undefined;
+    }
+    return { email, token, site };
+  }
+
+  private jiraEpicViews(): JiraEpicHit[] {
+    const hits: JiraEpicHit[] = [];
+    for (const epic of this.jiraEpics) {
+      const key = epicKeyFromUrl(epic.url);
+      if (!key) {
+        continue;
+      }
+      hits.push({ name: epic.name, url: epic.url, key });
+    }
+    return hits;
+  }
+
+  private async jiraSettingsView(): Promise<{
+    email: string;
+    token: string;
+    site: string;
+    epics: JiraEpicHit[];
+  }> {
+    const fields = await this.readJiraFields();
+    return { ...fields, epics: this.jiraEpicViews() };
+  }
+
+  private postJiraEpics(): void {
+    this.post({ type: 'jiraEpics', epics: this.jiraEpicViews() });
+  }
+
+  private async pushSettingsJira(error = ''): Promise<void> {
+    if (!this.settings) {
+      return;
+    }
+    const view = await this.jiraSettingsView();
+    if (this.disposed) {
+      return;
+    }
+    this.settings.setJira(view, error);
+  }
+
+  private async openJiraCreate(parentId: string): Promise<void> {
+    if (!this.canWriteTask()) {
+      this.post({ type: 'jiraCreate', ok: false, notice: TASK_DENIED });
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip) {
+      this.post({ type: 'jiraCreate', ok: false, notice: SEND_REFUSED });
+      return;
+    }
+    const auth = await this.readJiraAuth();
+    if (this.disposed) {
+      return;
+    }
+    if (!auth) {
+      const fields = await this.readJiraFields();
+      if (this.disposed) {
+        return;
+      }
+      this.post({ type: 'jiraAuth', parentId, ...fields });
+      return;
+    }
+    this.post({
+      type: 'jiraCreate',
+      ok: true,
+      parentId,
+      quote: chip.quote,
+      tone: chip.tone === 'idea' ? 'idea' : 'error',
+      epics: this.jiraEpicViews(),
+    });
+  }
+
+  private async saveJiraSecrets(email: string, token: string, site: string, parentId = ''): Promise<void> {
+    const nextEmail = jiraEmail(email);
+    const nextToken = jiraToken(token);
+    const nextSite = jiraSite(site);
+    if (!nextEmail || !nextToken || !nextSite) {
+      if (parentId) {
+        this.post({ type: 'jiraAuthResult', ok: false, notice: JIRA_FIELDS });
+      } else {
+        await this.pushSettingsJira(JIRA_FIELDS);
+      }
+      return;
+    }
+    try {
+      await this.secrets.store(JIRA_EMAIL, nextEmail);
+      await this.secrets.store(JIRA_TOKEN, nextToken);
+      await this.secrets.store(JIRA_SITE, nextSite);
+    } catch {
+      if (parentId) {
+        this.post({ type: 'jiraAuthResult', ok: false, notice: JIRA_SECRET });
+      } else {
+        await this.pushSettingsJira(JIRA_SECRET);
+      }
+      return;
+    }
+    if (this.disposed) {
+      return;
+    }
+    if (!parentId) {
+      await this.pushSettingsJira();
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip || !this.canWriteTask()) {
+      this.post({ type: 'jiraCreate', ok: false, notice: SEND_REFUSED });
+      return;
+    }
+    this.post({
+      type: 'jiraCreate',
+      ok: true,
+      parentId,
+      quote: chip.quote,
+      tone: chip.tone === 'idea' ? 'idea' : 'error',
+      epics: this.jiraEpicViews(),
+    });
+  }
+
+  private async searchJiraEpics(query: string, ticket: number): Promise<void> {
+    const auth = await this.readJiraAuth();
+    if (this.disposed) {
+      return;
+    }
+    if (!auth) {
+      this.post({ type: 'jiraSearch', ticket, ok: false, notice: JIRA_FIELDS });
+      return;
+    }
+    const found = await searchEpics(auth, query);
+    if (this.disposed) {
+      return;
+    }
+    if (!found.ok) {
+      this.post({ type: 'jiraSearch', ticket, ok: false, notice: found.detail });
+      return;
+    }
+    this.post({ type: 'jiraSearch', ticket, ok: true, epics: found.epics });
+  }
+
+  private async rememberJiraEpic(name: string, url: string): Promise<void> {
+    const auth = await this.readJiraAuth();
+    if (this.disposed) {
+      return;
+    }
+    const epic = auth ? epicOnSite(auth.site, name, url) : undefined;
+    if (!epic) {
+      this.post({ type: 'jiraNotice', notice: auth ? JIRA_SITE_EPIC : JIRA_FIELDS });
+      this.postJiraEpics();
+      return;
+    }
+    const prev = this.jiraEpics;
+    const rest = prev.filter((item) => item.url !== epic.url);
+    this.jiraEpics = [epic, ...rest].slice(0, 40);
+    if (!(await this.persist())) {
+      this.jiraEpics = prev;
+      this.post({ type: 'jiraNotice', notice: PROFILE_ERROR });
+      this.postJiraEpics();
+      return;
+    }
+    if (this.disposed) {
+      return;
+    }
+    this.postJiraEpics();
+    await this.pushSettingsJira();
+  }
+
+  private async forgetJiraEpic(url: string): Promise<void> {
+    const prev = this.jiraEpics;
+    const next = prev.filter((item) => item.url !== url.trim());
+    if (next.length === prev.length) {
+      return;
+    }
+    this.jiraEpics = next;
+    if (!(await this.persist())) {
+      this.jiraEpics = prev;
+      this.post({ type: 'jiraNotice', notice: PROFILE_ERROR });
+      this.postJiraEpics();
+      return;
+    }
+    if (this.disposed) {
+      return;
+    }
+    this.postJiraEpics();
+    await this.pushSettingsJira();
+  }
+
+  private async createJiraIssue(
+    parentId: string,
+    url: string,
+    title: string,
+    body: string,
+    issueType: string,
+    ticket: number,
+  ): Promise<void> {
+    if (!this.canWriteTask()) {
+      this.jiraResult(ticket, false, TASK_DENIED);
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip || (chip.tone !== 'error' && chip.tone !== 'idea')) {
+      this.jiraResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const auth = await this.readJiraAuth();
+    if (this.disposed) {
+      return;
+    }
+    const epic = auth ? epicOnSite(auth.site, 'эпик', url) : undefined;
+    if (!auth || !epic) {
+      this.jiraResult(ticket, false, auth ? JIRA_SITE_EPIC : JIRA_FIELDS);
+      return;
+    }
+    const named = this.jiraEpics.find((item) => item.url === epic.url);
+    const created = await createIssue(
+      auth,
+      named ?? epic,
+      title,
+      body,
+      issueType === 'Bug' || issueType === 'DevTaskFrontend' ? issueType : issueTypeForTone(chip.tone),
+    );
+    if (this.disposed) {
+      return;
+    }
+    if (!created.ok) {
+      this.jiraResult(ticket, false, created.detail);
+      return;
+    }
+    this.deliveryNotice = '';
+    const wrote = await this.postIntoThread(parentId, taskNote(created.url));
+    if (this.disposed) {
+      return;
+    }
+    if (!wrote) {
+      this.jiraResult(ticket, false, `${noticeWithReason(SEND_REFUSED, this.deliveryNotice)}. ${JIRA_LEFT}`);
+      return;
+    }
+    const refreshed = await this.refreshThread(parentId);
+    if (this.disposed) {
+      return;
+    }
+    if (!refreshed) {
+      this.jiraResult(ticket, false, `${noticeWithReason(SEND_ERROR, this.deliveryNotice)}. ${JIRA_LEFT}`);
+      return;
+    }
+    this.jiraResult(ticket, true);
+  }
+
   private async rememberHook(channelId: string, hook: DiscordHook): Promise<void> {
     const prev = this.hooks[channelId];
     if (prev && prev.id === hook.id && prev.token === hook.token) {
@@ -3966,7 +4324,8 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     "default-src 'none'",
     `style-src ${webview.cspSource}`,
     `script-src ${webview.cspSource}`,
-    `img-src ${webview.cspSource} https://cdn.discordapp.com`,
+    `img-src ${webview.cspSource} https://cdn.discordapp.com https://*.discordapp.com https://*.discordapp.net`,
+    `media-src https://cdn.discordapp.com https://*.discordapp.com https://*.discordapp.net`,
   ].join('; ');
   return `<!DOCTYPE html>
 <html lang="ru">
@@ -4059,7 +4418,6 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <button id="font-grow" class="history-btn" type="button" title="Увеличить текст пользователя" aria-label="Увеличить текст пользователя"><span class="scale-ico scale-ico-grow"></span></button>
       <button id="font-shrink" class="history-btn" type="button" title="Уменьшить текст пользователя" aria-label="Уменьшить текст пользователя"><span class="scale-ico scale-ico-shrink"></span></button>
     </div>
-    <div id="bf-notices" class="bf-notices"></div>
   </div>
   <div class="bf-stage">
     <section id="status" hidden>
@@ -4198,6 +4556,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     <button id="bf-fix-menu-edit" class="bf-row" type="button" role="menuitem">Редактировать</button>
   </div>
   <div id="bf-task-menu" class="bf-menu bf-task-menu" hidden role="menu">
+    <button id="bf-task-menu-create" class="bf-row" type="button" role="menuitem" hidden>Создать задачу</button>
     <button id="bf-task-menu-link" class="bf-row" type="button" role="menuitem">Ссылка задачи</button>
     <button id="bf-task-menu-edit" class="bf-row" type="button" role="menuitem" hidden>Редактировать</button>
     <button id="bf-task-menu-delete" class="bf-row" type="button" role="menuitem" hidden>Удалить</button>
@@ -4214,6 +4573,67 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <button id="bf-task-confirm-no" class="bf-task-quiet" type="button">Отмена</button>
     </div>
   </div>
+  <div id="bf-jira-auth" class="bf-jira-shade" hidden>
+    <form id="bf-jira-auth-card" class="bf-jira-card">
+      <p class="bf-jira-title">Доступ Jira</p>
+      <label class="bf-task-label" for="bf-jira-email">Почта</label>
+      <input id="bf-jira-email" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" />
+      <label class="bf-task-label" for="bf-jira-token">API-токен</label>
+      <input id="bf-jira-token" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" />
+      <label class="bf-task-label" for="bf-jira-site">Сайт</label>
+      <input id="bf-jira-site" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" placeholder="https://….atlassian.net" />
+      <p class="bf-jira-note">Почта, токен и сайт сохраняются в секретах расширения. Кто откроет настройки на этой машине, увидит их и сможет создавать задачи в Jira от этой почты.</p>
+      <div class="bf-task-confirm-row">
+        <button id="bf-jira-auth-save" class="bf-task-save" type="submit" disabled>Сохранить</button>
+        <button id="bf-jira-auth-cancel" class="bf-task-quiet" type="button">Отмена</button>
+      </div>
+    </form>
+  </div>
+  <div id="bf-jira-create" class="bf-jira-shade" hidden>
+    <div id="bf-jira-create-bar" class="bf-overlay" hidden><div id="bf-jira-create-thumb" class="bf-overlay-thumb"></div></div>
+    <form id="bf-jira-create-card" class="bf-jira-create">
+      <div class="bf-jira-head">
+        <p class="bf-jira-title">Задача в эпик</p>
+        <button id="bf-jira-close" class="bf-jira-close" type="button" aria-label="Закрыть">${icon(CLOSE)}</button>
+      </div>
+      <div class="bf-jira-types" role="group" aria-label="Тип задачи">
+        <button id="bf-jira-type-bug" class="bf-jira-type" type="button" aria-pressed="true">Баг</button>
+        <button id="bf-jira-type-idea" class="bf-jira-type" type="button" aria-pressed="false">Предложение</button>
+      </div>
+      <div id="bf-jira-picked" class="bf-jira-picked" hidden>
+        <span id="bf-jira-picked-key" class="bf-jira-picked-key"></span>
+        <span id="bf-jira-picked-name" class="bf-jira-picked-name"></span>
+        <a id="bf-jira-epic" class="bf-jira-picked-open" href="">Открыть</a>
+      </div>
+      <p id="bf-jira-epic-empty" class="bf-jira-picked is-empty">Выберите эпик в списке ниже</p>
+      <label class="bf-task-label" for="bf-jira-search">Поиск</label>
+      <input id="bf-jira-search" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" placeholder="Название, ключ или ссылка" />
+      <p id="bf-jira-hint" class="bf-jira-hint">Сохранённые</p>
+      <div class="bf-jira-hits-wrap">
+        <div id="bf-jira-hits" class="bf-jira-hits"></div>
+        <div id="bf-jira-hits-bar" class="bf-overlay" hidden><div id="bf-jira-hits-thumb" class="bf-overlay-thumb"></div></div>
+      </div>
+      <label class="bf-task-label" for="bf-jira-title">Название</label>
+      <input id="bf-jira-title" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" />
+      <label class="bf-task-label" for="bf-jira-body">Текст</label>
+      <div class="bf-jira-body">
+        <textarea id="bf-jira-body" spellcheck="true"></textarea>
+        <div id="bf-jira-body-bar" class="bf-overlay" hidden><div id="bf-jira-body-thumb" class="bf-overlay-thumb"></div></div>
+      </div>
+      <button id="bf-jira-save" class="bf-task-save" type="submit" disabled>Сохранить</button>
+      <button id="bf-jira-resize" class="bf-jira-resize" type="button" aria-label="Размер окна"></button>
+    </form>
+  </div>
+  <div id="bf-media-shade" class="bf-media-shade" hidden>
+    <button id="bf-media-prev" class="bf-media-arrow is-prev" type="button" hidden aria-label="Предыдущее"></button>
+    <div class="bf-media-frame">
+      <img id="bf-media-image" alt="" hidden />
+      <video id="bf-media-video" controls playsinline hidden></video>
+      <p id="bf-media-fail" class="bf-media-fail" hidden>Не удалось открыть</p>
+    </div>
+    <button id="bf-media-next" class="bf-media-arrow is-next" type="button" hidden aria-label="Следующее"></button>
+  </div>
+  <div id="bf-notices" class="bf-notices"></div>
   <script src="${script}"></script>
 </body>
 </html>`;

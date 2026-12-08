@@ -539,6 +539,58 @@ button.pill {
   max-width: 350px;
 }
 
+.quote-wrap:has(.bf-media-row) {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.bf-media-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bf-media-square {
+  align-items: center;
+  background: #222833;
+  border: 1px solid #515c70;
+  border-radius: 4px;
+  color: #f3f4f6;
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 30px;
+  height: 30px;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0;
+  width: 30px;
+}
+
+.report.is-idea .bf-media-square {
+  background: #1a2e2c;
+  border-color: #2f6f68;
+  color: #b7e6e1;
+}
+
+.bf-media-square img {
+  display: block;
+  height: 100%;
+  object-fit: cover;
+  width: 100%;
+}
+
+.bf-media-square svg {
+  display: block;
+  height: 16px;
+  width: 16px;
+}
+
+.bf-media-square:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
 .follow.has-replies > .quote-wrap::before {
   background: var(--reply-thread, var(--thread));
   bottom: -5px;
@@ -1019,13 +1071,12 @@ button.pill {
   flex-direction: column;
   gap: 6px;
   left: 8px;
-  margin-top: 4px;
   max-width: calc(100% - 16px);
   overflow: hidden;
   pointer-events: none;
-  position: absolute;
-  top: 100%;
-  z-index: 5;
+  position: fixed;
+  top: 8px;
+  z-index: 60;
 }
 
 .bf-notice {
@@ -2696,4 +2747,443 @@ button.bf-talk-thanks-chip:focus-visible {
 #bf-talk-send.is-sending svg,
 #bf-fix-send.is-sending svg {
   animation: beta-spin 0.9s linear infinite;
+}
+
+.bf-jira-shade {
+  align-items: flex-start;
+  background: rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  overflow: auto;
+  padding: 16px;
+  position: fixed;
+  scrollbar-width: none;
+  z-index: 40;
+}
+
+.bf-jira-shade::-webkit-scrollbar {
+  display: none;
+}
+
+.bf-jira-shade[hidden] {
+  display: none;
+}
+
+.bf-media-shade {
+  align-items: center;
+  background: rgba(0, 0, 0, 0.35);
+  box-sizing: border-box;
+  display: flex;
+  inset: 0;
+  justify-content: center;
+  padding: 16px;
+  position: fixed;
+  z-index: 50;
+}
+
+.bf-media-shade[hidden] {
+  display: none;
+}
+
+.bf-media-frame {
+  align-items: center;
+  display: flex;
+  justify-content: center;
+  max-height: calc(100vh - 32px);
+  max-width: calc(100% - 88px);
+  min-height: 40px;
+  min-width: 40px;
+}
+
+.bf-media-frame img,
+.bf-media-frame video {
+  max-height: calc(100vh - 32px);
+  max-width: 100%;
+}
+
+.bf-media-fail {
+  background: var(--vscode-editor-background);
+  border-radius: 6px;
+  color: var(--vscode-foreground);
+  margin: 0;
+  padding: 12px 16px;
+}
+
+.bf-media-arrow {
+  align-items: center;
+  background: var(--vscode-editor-background);
+  border: 1px solid var(--vscode-widget-border, #515c70);
+  border-radius: 4px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 28px;
+  height: 28px;
+  justify-content: center;
+  padding: 0;
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 28px;
+}
+
+.bf-media-arrow.is-prev {
+  left: 16px;
+}
+
+.bf-media-arrow.is-next {
+  right: 16px;
+}
+
+.bf-media-arrow[hidden] {
+  display: none;
+}
+
+.bf-media-arrow svg {
+  display: block;
+  height: 16px;
+  width: 16px;
+}
+
+.bf-media-arrow:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.bf-jira-shade > .bf-overlay {
+  position: fixed;
+}
+
+.bf-jira-card,
+.bf-jira-create {
+  background: var(--vscode-editor-background);
+  border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, transparent));
+  border-radius: 6px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.4);
+  box-sizing: border-box;
+  color: var(--vscode-foreground);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: auto;
+  padding: 16px;
+  position: relative;
+}
+
+.bf-jira-card {
+  width: min(360px, 100%);
+}
+
+.bf-jira-create {
+  height: 700px;
+  min-height: 600px;
+  min-width: 400px;
+  width: 500px;
+}
+
+.bf-jira-head {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.bf-jira-types {
+  display: flex;
+  gap: 6px;
+}
+
+.bf-jira-type {
+  background: var(--vscode-button-secondaryBackground, transparent);
+  border: 1px solid var(--vscode-widget-border, transparent);
+  border-radius: 999px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  padding: 4px 12px;
+}
+
+.bf-jira-type:hover:not(:disabled):not([aria-pressed='true']) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.bf-jira-type[aria-pressed='true'] {
+  background: var(--vscode-button-background);
+  border-color: transparent;
+  color: var(--vscode-button-foreground);
+}
+
+.bf-jira-type:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.bf-jira-resize {
+  background: transparent;
+  border: none;
+  bottom: 2px;
+  cursor: nwse-resize;
+  height: 16px;
+  padding: 0;
+  position: absolute;
+  right: 2px;
+  touch-action: none;
+  width: 16px;
+}
+
+.bf-jira-resize::before {
+  border-bottom: 2px solid var(--vscode-descriptionForeground);
+  border-right: 2px solid var(--vscode-descriptionForeground);
+  bottom: 3px;
+  content: '';
+  height: 8px;
+  position: absolute;
+  right: 3px;
+  width: 8px;
+}
+
+.bf-jira-title {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+  margin: 0;
+  min-width: 0;
+}
+
+.bf-jira-note {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  line-height: 16px;
+  margin: 0;
+}
+
+.bf-jira-close {
+  align-items: center;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  display: inline-flex;
+  flex: 0 0 auto;
+  height: 24px;
+  justify-content: center;
+  padding: 0;
+  width: 24px;
+}
+
+.bf-jira-close:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.bf-jira-close:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.bf-jira-picked {
+  align-items: center;
+  background: #1a2840;
+  border: 1px solid color-mix(in srgb, #7eb0ea 55%, #1a2840);
+  border-radius: 8px;
+  color: #d6e6f6;
+  display: flex;
+  gap: 8px;
+  min-height: 36px;
+  min-width: 0;
+  padding: 6px 8px;
+}
+
+.bf-jira-picked[hidden] {
+  display: none;
+}
+
+.bf-jira-picked.is-empty {
+  background: transparent;
+  border-color: var(--vscode-widget-border, var(--vscode-panel-border, #444));
+  color: var(--vscode-descriptionForeground);
+  margin: 0;
+}
+
+.bf-jira-picked-key {
+  background: #7eb0ea;
+  border-radius: 4px;
+  color: #102033;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  padding: 2px 6px;
+}
+
+.bf-jira-picked-name {
+  flex: 1;
+  font-weight: 600;
+  line-height: 18px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bf-jira-picked-open {
+  color: #d6e6f6;
+  flex: 0 0 auto;
+  font-size: 12px;
+  line-height: 16px;
+  padding: 2px 4px;
+}
+
+.bf-jira-hint {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  line-height: 16px;
+  margin: 0;
+}
+
+.bf-jira-hits-wrap,
+.bf-jira-body {
+  min-height: 0;
+  position: relative;
+}
+
+.bf-jira-hits-wrap {
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 4px;
+}
+
+.bf-jira-hits {
+  max-height: 168px;
+  overflow: auto;
+  padding: 4px;
+  scrollbar-width: none;
+}
+
+.bf-jira-hits::-webkit-scrollbar,
+#bf-jira-body::-webkit-scrollbar {
+  display: none;
+}
+
+.bf-jira-hit {
+  align-items: center;
+  border-radius: 4px;
+  display: flex;
+  gap: 4px;
+}
+
+.bf-jira-hit.is-on {
+  background: #1a2840;
+}
+
+.bf-jira-hit-pick,
+.bf-jira-hit-drop {
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  color: var(--vscode-foreground);
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.bf-jira-hit-pick {
+  align-items: center;
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  min-width: 0;
+}
+
+.bf-jira-hit-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bf-jira-hit-key {
+  color: var(--vscode-descriptionForeground);
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.bf-jira-hit.is-on .bf-jira-hit-pick,
+.bf-jira-hit.is-on .bf-jira-hit-name {
+  color: #d6e6f6;
+}
+
+.bf-jira-hit.is-on .bf-jira-hit-key {
+  color: #7eb0ea;
+}
+
+.bf-jira-hit-drop {
+  color: var(--vscode-descriptionForeground);
+  flex: 0 0 auto;
+}
+
+.bf-jira-hit.is-on .bf-jira-hit-drop {
+  color: #d6e6f6;
+}
+
+.bf-jira-hit:not(.is-on):hover {
+  background: var(--vscode-list-hoverBackground);
+}
+
+.bf-jira-hit-drop:hover:not(:disabled) {
+  background: var(--vscode-toolbar-hoverBackground, var(--vscode-list-hoverBackground));
+}
+
+.bf-jira-hit-pick:disabled,
+.bf-jira-hit-drop:disabled {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.bf-jira-empty {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
+  line-height: 16px;
+  margin: 4px 8px;
+}
+
+.bf-jira-body {
+  flex: 1 1 auto;
+}
+
+#bf-jira-body {
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 4px;
+  box-sizing: border-box;
+  color: var(--vscode-input-foreground);
+  display: block;
+  font: inherit;
+  font-size: 13px;
+  height: 100%;
+  line-height: 18px;
+  min-height: 160px;
+  overflow-y: auto;
+  padding: 6px 8px;
+  resize: none;
+  scrollbar-width: none;
+  width: 100%;
+}
+
+#bf-jira-body:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+#bf-jira-body:disabled {
+  cursor: default;
+  opacity: 0.35;
 }

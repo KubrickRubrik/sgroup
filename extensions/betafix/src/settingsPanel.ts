@@ -16,6 +16,14 @@ import {
   type PollField,
   type ProfilePrefs,
 } from './config';
+import type { JiraEpicHit } from './jira';
+
+export interface JiraSettingsView {
+  email: string;
+  token: string;
+  site: string;
+  epics: JiraEpicHit[];
+}
 
 const FIELDS: { field: FontField; label: string; min: string; max: string; step: string }[] = [
   { field: 'fontPage', label: 'Текст вкладок', min: '0.6', max: '2', step: '0.05' },
@@ -54,6 +62,8 @@ export class BetaSettings implements vscode.Disposable {
   private panel?: vscode.WebviewPanel;
   private ready = false;
   private pending?: ProfilePrefs;
+  private jira: JiraSettingsView = { email: '', token: '', site: '', epics: [] };
+  private jiraError = '';
 
   constructor(
     private readonly onChange: (field: FontField, value: number) => void,
@@ -65,10 +75,14 @@ export class BetaSettings implements vscode.Disposable {
     private readonly onTextSkillPath: (value: string) => void,
     private readonly onDownloadSkill: () => void,
     private readonly onListDir: (seq: number, rel: string) => void,
+    private readonly onJiraAuth: (email: string, token: string, site: string) => void,
+    private readonly onJiraForget: (url: string) => void,
   ) {}
 
-  open(prefs: ProfilePrefs): void {
+  open(prefs: ProfilePrefs, jira: JiraSettingsView): void {
     this.pending = prefs;
+    this.jira = cloneJira(jira);
+    this.jiraError = '';
     if (this.panel) {
       this.panel.reveal(vscode.ViewColumn.Active);
       this.push(prefs);
@@ -111,7 +125,20 @@ export class BetaSettings implements vscode.Disposable {
       openTaskLinksInIde: prefs.openTaskLinksInIde,
       textModel: prefs.textModel,
       textSkillPath: prefs.textSkillPath,
+      jiraEmail: this.jira.email,
+      jiraToken: this.jira.token,
+      jiraSite: this.jira.site,
+      jiraEpics: this.jira.epics,
+      jiraError: this.jiraError,
     });
+  }
+
+  setJira(jira: JiraSettingsView, error = ''): void {
+    this.jira = cloneJira(jira);
+    this.jiraError = error;
+    if (this.pending) {
+      this.push(this.pending);
+    }
   }
 
   showDir(message: {
@@ -180,8 +207,30 @@ export class BetaSettings implements vscode.Disposable {
     }
     if (row.type === 'listProjectDir' && typeof row.seq === 'number') {
       this.onListDir(row.seq, typeof row.rel === 'string' ? row.rel : '');
+      return;
+    }
+    if (
+      row.type === 'setJiraAuth' &&
+      typeof row.email === 'string' &&
+      typeof row.token === 'string' &&
+      typeof row.site === 'string'
+    ) {
+      this.onJiraAuth(row.email, row.token, row.site);
+      return;
+    }
+    if (row.type === 'forgetJiraEpic' && typeof row.url === 'string') {
+      this.onJiraForget(row.url);
     }
   }
+}
+
+function cloneJira(jira: JiraSettingsView): JiraSettingsView {
+  return {
+    email: jira.email,
+    token: jira.token,
+    site: jira.site,
+    epics: jira.epics.map((epic) => ({ name: epic.name, url: epic.url, key: epic.key })),
+  };
 }
 
 function html(): string {
@@ -272,6 +321,41 @@ function html(): string {
       color: var(--vscode-descriptionForeground);
       font-size: 0.9em;
       margin: -4px 0 14px;
+    }
+    .jira-error {
+      color: var(--vscode-errorForeground, #f48771);
+      margin: -4px 0 14px;
+    }
+    .jira-error[hidden] { display: none; }
+    .jira-epic {
+      align-items: center;
+      display: flex;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .jira-epic-name {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .jira-epic-drop {
+      background: var(--vscode-button-secondaryBackground, var(--vscode-button-background));
+      border: none;
+      border-radius: 2px;
+      color: var(--vscode-button-secondaryForeground, var(--vscode-button-foreground));
+      cursor: pointer;
+      flex: 0 0 auto;
+      font: inherit;
+      padding: 4px 10px;
+    }
+    .jira-epic-drop:hover {
+      background: var(--vscode-button-secondaryHoverBackground, var(--vscode-button-hoverBackground));
+    }
+    .jira-empty {
+      color: var(--vscode-descriptionForeground);
+      margin: 0 0 14px;
     }
     input[type="text"] {
       background: var(--vscode-input-background);
@@ -500,6 +584,27 @@ function html(): string {
       </div>
       <p class="note">По умолчанию ${TEXT_MODEL_DEFAULT}. Скачивание создаёт папку betafix-text и SKILL.md и не заполняет путь.</p>
     </section>
+    <section>
+      <h2>Jira</h2>
+      <div class="row">
+        <label for="jiraEmail">Почта</label>
+        <input id="jiraEmail" type="text" spellcheck="false" autocomplete="off">
+        <span></span>
+      </div>
+      <div class="row">
+        <label for="jiraToken">API-токен</label>
+        <input id="jiraToken" type="text" spellcheck="false" autocomplete="off">
+        <span></span>
+      </div>
+      <div class="row">
+        <label for="jiraSite">Сайт</label>
+        <input id="jiraSite" type="text" spellcheck="false" autocomplete="off" placeholder="https://….atlassian.net">
+        <span></span>
+      </div>
+      <p class="note">Почта, токен и сайт лежат в секретах расширения. Кто откроет эти настройки на этой машине, увидит их и сможет создавать задачи в Jira от этой почты.</p>
+      <p id="jira-error" class="jira-error" hidden></p>
+      <div id="jira-epics"></div>
+    </section>
   </main>
   <div id="path-nav" class="path-nav" hidden>
     <div class="path-nav-panel" role="dialog" aria-modal="true">
@@ -542,6 +647,11 @@ function html(): string {
     const openTaskLinksLabel = document.querySelector('[data-for="openTaskLinksInIde"]');
     const textModel = document.getElementById('textModel');
     const textSkillPath = document.getElementById('textSkillPath');
+    const jiraEmail = document.getElementById('jiraEmail');
+    const jiraToken = document.getElementById('jiraToken');
+    const jiraSite = document.getElementById('jiraSite');
+    const jiraError = document.getElementById('jira-error');
+    const jiraEpics = document.getElementById('jira-epics');
     const pathNav = document.getElementById('path-nav');
     const pathNavList = document.getElementById('path-nav-list');
     const pathNavBar = document.getElementById('path-nav-bar');
@@ -576,6 +686,62 @@ function html(): string {
       if (typeof fonts.textSkillPath === 'string' && textSkillPath && document.activeElement !== textSkillPath) {
         textSkillPath.value = fonts.textSkillPath;
       }
+      if (typeof fonts.jiraEmail === 'string' && jiraEmail && document.activeElement !== jiraEmail) {
+        jiraEmail.value = fonts.jiraEmail;
+      }
+      if (typeof fonts.jiraToken === 'string' && jiraToken && document.activeElement !== jiraToken) {
+        jiraToken.value = fonts.jiraToken;
+      }
+      if (typeof fonts.jiraSite === 'string' && jiraSite && document.activeElement !== jiraSite) {
+        jiraSite.value = fonts.jiraSite;
+      }
+      if (jiraError) {
+        const error = typeof fonts.jiraError === 'string' ? fonts.jiraError : '';
+        jiraError.hidden = !error;
+        jiraError.textContent = error;
+      }
+      if (Array.isArray(fonts.jiraEpics)) paintEpics(fonts.jiraEpics);
+    }
+
+    function paintEpics(epics) {
+      if (!jiraEpics) return;
+      jiraEpics.replaceChildren();
+      if (epics.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'jira-empty';
+        empty.textContent = 'Сохранённых эпиков нет';
+        jiraEpics.append(empty);
+        return;
+      }
+      for (const epic of epics) {
+        if (!epic || typeof epic.url !== 'string' || typeof epic.name !== 'string') continue;
+        const row = document.createElement('div');
+        row.className = 'jira-epic';
+        const name = document.createElement('span');
+        name.className = 'jira-epic-name';
+        const key = typeof epic.key === 'string' ? epic.key : '';
+        name.textContent = key ? epic.name + ' ' + key : epic.name;
+        name.title = epic.url;
+        const drop = document.createElement('button');
+        drop.type = 'button';
+        drop.className = 'jira-epic-drop';
+        drop.textContent = 'Убрать';
+        drop.addEventListener('click', () => {
+          vscode.postMessage({ type: 'forgetJiraEpic', url: epic.url });
+        });
+        row.append(name, drop);
+        jiraEpics.append(row);
+      }
+    }
+
+    function sendJira() {
+      if (!jiraEmail || !jiraToken || !jiraSite) return;
+      vscode.postMessage({
+        type: 'setJiraAuth',
+        email: jiraEmail.value,
+        token: jiraToken.value,
+        site: jiraSite.value,
+      });
     }
 
     function updateBar() {
@@ -646,6 +812,9 @@ function html(): string {
     textSkillPath?.addEventListener('change', () => {
       vscode.postMessage({ type: 'setTextSkillPath', value: textSkillPath.value });
     });
+    jiraEmail?.addEventListener('change', sendJira);
+    jiraToken?.addEventListener('change', sendJira);
+    jiraSite?.addEventListener('change', sendJira);
     document.getElementById('download-text-skill')?.addEventListener('click', () => {
       vscode.postMessage({ type: 'downloadSkill' });
     });

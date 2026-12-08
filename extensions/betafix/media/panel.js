@@ -24,6 +24,12 @@
   const banner = document.getElementById('banner');
   const list = document.getElementById('list');
   const chips = document.getElementById('chips');
+  const mediaShade = document.getElementById('bf-media-shade');
+  const mediaImage = document.getElementById('bf-media-image');
+  const mediaVideo = document.getElementById('bf-media-video');
+  const mediaFail = document.getElementById('bf-media-fail');
+  const mediaPrev = document.getElementById('bf-media-prev');
+  const mediaNext = document.getElementById('bf-media-next');
   const bar = document.getElementById('bar');
   const thumb = document.getElementById('thumb');
   const chrome = document.getElementById('chrome');
@@ -130,6 +136,7 @@
   const fixMenu = document.getElementById('bf-fix-menu');
   const fixMenuEdit = document.getElementById('bf-fix-menu-edit');
   const taskMenu = document.getElementById('bf-task-menu');
+  const taskMenuCreate = document.getElementById('bf-task-menu-create');
   const taskMenuLink = document.getElementById('bf-task-menu-link');
   const taskMenuEdit = document.getElementById('bf-task-menu-edit');
   const taskMenuDelete = document.getElementById('bf-task-menu-delete');
@@ -139,6 +146,36 @@
   const taskConfirm = document.getElementById('bf-task-confirm');
   const taskConfirmYes = document.getElementById('bf-task-confirm-yes');
   const taskConfirmNo = document.getElementById('bf-task-confirm-no');
+  const jiraAuth = document.getElementById('bf-jira-auth');
+  const jiraAuthCard = document.getElementById('bf-jira-auth-card');
+  const jiraEmail = document.getElementById('bf-jira-email');
+  const jiraToken = document.getElementById('bf-jira-token');
+  const jiraSite = document.getElementById('bf-jira-site');
+  const jiraAuthSave = document.getElementById('bf-jira-auth-save');
+  const jiraAuthCancel = document.getElementById('bf-jira-auth-cancel');
+  const jiraCreate = document.getElementById('bf-jira-create');
+  const jiraCreateCard = document.getElementById('bf-jira-create-card');
+  const jiraCreateBar = document.getElementById('bf-jira-create-bar');
+  const jiraCreateThumb = document.getElementById('bf-jira-create-thumb');
+  const jiraClose = document.getElementById('bf-jira-close');
+  const jiraEpicLink = document.getElementById('bf-jira-epic');
+  const jiraEpicEmpty = document.getElementById('bf-jira-epic-empty');
+  const jiraPicked = document.getElementById('bf-jira-picked');
+  const jiraPickedKey = document.getElementById('bf-jira-picked-key');
+  const jiraPickedName = document.getElementById('bf-jira-picked-name');
+  const jiraHint = document.getElementById('bf-jira-hint');
+  const jiraSearch = document.getElementById('bf-jira-search');
+  const jiraHits = document.getElementById('bf-jira-hits');
+  const jiraHitsBar = document.getElementById('bf-jira-hits-bar');
+  const jiraHitsThumb = document.getElementById('bf-jira-hits-thumb');
+  const jiraTitle = document.getElementById('bf-jira-title');
+  const jiraBody = document.getElementById('bf-jira-body');
+  const jiraBodyBar = document.getElementById('bf-jira-body-bar');
+  const jiraBodyThumb = document.getElementById('bf-jira-body-thumb');
+  const jiraSave = document.getElementById('bf-jira-save');
+  const jiraTypeBug = document.getElementById('bf-jira-type-bug');
+  const jiraTypeIdea = document.getElementById('bf-jira-type-idea');
+  const jiraResize = document.getElementById('bf-jira-resize');
 
   const GLYPH =
     'M20 22H4V20C4 17.2386 6.23858 15 9 15H15C17.7614 15 20 17.2386 20 20V22ZM12 13C8.68629 13 6 10.3137 6 7C6 3.68629 8.68629 1 12 1C15.3137 1 18 3.68629 18 7C18 10.3137 15.3137 13 12 13Z';
@@ -232,6 +269,15 @@
   let taskAnchor = null;
   let taskX = 0;
   let taskY = 0;
+  let jiraBusy = false;
+  let jiraTicket = 0;
+  let jiraParentId = '';
+  let jiraSaved = [];
+  let jiraEpic = null;
+  let jiraSearchTicket = 0;
+  let jiraSearchTimer = 0;
+  let jiraType = 'Bug';
+  let jiraDrag = null;
   let fixEditSavedDialog = '';
   const releaseById = new Map();
   let pendingFlash = '';
@@ -247,6 +293,12 @@
     'M10.5859 12.0001L2.79297 4.20718L4.20718 2.79297L12.0001 10.5858L19.793 2.79297L21.2072 4.20718L13.4143 12.0001L21.2072 19.7929L19.793 21.2072L12.0001 13.4143L4.20718 21.2072L2.79297 19.7929L10.5859 12.0001Z';
   const NOTICE_EXPAND =
     'M11.9999 13.1714L16.9497 8.22168L18.3639 9.63589L11.9999 15.9999L5.63599 9.63589L7.0502 8.22168L11.9999 13.1714Z';
+  const PLAY_LARGE =
+    'M6 20.1956V3.80409C6 3.01866 6.86395 2.53981 7.53 2.95609L20.6432 11.1519C21.2699 11.5435 21.2699 12.4562 20.6432 12.8479L7.53 21.0436C6.86395 21.4599 6 20.9811 6 20.1956Z';
+  const MEDIA_PREV =
+    'M10.8284 12.0007L15.7782 16.9504L14.364 18.3646L8 12.0007L14.364 5.63672L15.7782 7.05093L10.8284 12.0007Z';
+  const MEDIA_NEXT =
+    'M13.1717 12.0007L8.22192 7.05093L9.63614 5.63672L16.0001 12.0007L9.63614 18.3646L8.22192 16.9504L13.1717 12.0007Z';
   const NOTICE_ERROR =
     'M17.5 2.47363L23 11.9999L17.5 21.5262H6.5L1 11.9999L6.5 2.47363H17.5ZM8.63398 8.16979L13.634 16.83L15.366 15.83L10.366 7.16979L8.63398 8.16979Z';
   const NOTICE_WARNING =
@@ -1148,11 +1200,194 @@
     }
   }
 
-  function quoteNode(text) {
+  function quoteNode(text, media) {
     const wrap = document.createElement('div');
     wrap.className = 'quote-wrap';
-    wrap.append(clampButton('quote', text));
+    const row = mediaRow(Array.isArray(media) ? media : []);
+    if (row) {
+      wrap.append(row);
+    }
+    if (text) {
+      wrap.append(clampButton('quote', text));
+    }
     return wrap;
+  }
+
+  function chipMediaList(chip) {
+    if (!chip || !Array.isArray(chip.media)) {
+      return [];
+    }
+    return chip.media.filter((item) => {
+      if (!item || item.host !== 'discord') {
+        return false;
+      }
+      if (item.kind !== 'image' && item.kind !== 'video') {
+        return false;
+      }
+      return typeof item.url === 'string' && /^https:\/\/\S+$/.test(item.url);
+    });
+  }
+
+  function mediaRow(items) {
+    if (!items.length) {
+      return null;
+    }
+    const row = document.createElement('div');
+    row.className = 'bf-media-row';
+    items.forEach((item, index) => {
+      row.append(mediaSquare(item, items, index));
+    });
+    return row;
+  }
+
+  function mediaSquare(item, items, index) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bf-media-square';
+    const video = item.kind === 'video';
+    button.setAttribute('aria-label', video ? 'Открыть видео' : 'Открыть изображение');
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openMediaShade(items, index);
+    });
+    const poster = video && /^https:\/\/\S+$/.test(String(item.poster || '')) ? item.poster : '';
+    if (video && !poster) {
+      button.append(mediaGlyph(PLAY_LARGE, '16'));
+      return button;
+    }
+    const image = document.createElement('img');
+    image.alt = '';
+    image.src = poster || item.url;
+    if (video) {
+      image.addEventListener('error', () => {
+        image.replaceWith(mediaGlyph(PLAY_LARGE, '16'));
+      });
+    }
+    button.append(image);
+    return button;
+  }
+
+  function mediaGlyph(pathD, size) {
+    const icon = svg('0 0 24 24', size, size);
+    icon.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', pathD);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    return icon;
+  }
+
+  let mediaItems = [];
+  let mediaIndex = 0;
+
+  function openMediaShade(items, index) {
+    if (!mediaShade || !items.length) {
+      return;
+    }
+    mediaItems = items;
+    mediaIndex = index;
+    mediaShade.hidden = false;
+    showMediaItem();
+  }
+
+  function closeMediaShade() {
+    if (!mediaShade || mediaShade.hidden) {
+      return;
+    }
+    mediaShade.hidden = true;
+    clearMediaFrame();
+    mediaItems = [];
+    mediaIndex = 0;
+  }
+
+  function stepMedia(step) {
+    if (mediaItems.length < 2) {
+      return;
+    }
+    const count = mediaItems.length;
+    mediaIndex = (mediaIndex + step + count) % count;
+    showMediaItem();
+  }
+
+  function clearMediaFrame() {
+    if (mediaImage) {
+      mediaImage.onerror = null;
+      mediaImage.hidden = true;
+      mediaImage.removeAttribute('src');
+    }
+    if (mediaVideo) {
+      mediaVideo.onerror = null;
+      mediaVideo.hidden = true;
+      mediaVideo.pause();
+      mediaVideo.removeAttribute('src');
+    }
+    if (mediaFail) {
+      mediaFail.hidden = true;
+    }
+  }
+
+  function showMediaItem() {
+    const item = mediaItems[mediaIndex];
+    if (!item) {
+      return;
+    }
+    clearMediaFrame();
+    const several = mediaItems.length > 1;
+    if (mediaPrev) {
+      mediaPrev.hidden = !several;
+    }
+    if (mediaNext) {
+      mediaNext.hidden = !several;
+    }
+    const node = item.kind === 'video' ? mediaVideo : mediaImage;
+    if (!node) {
+      return;
+    }
+    node.hidden = false;
+    node.onerror = () => {
+      node.onerror = null;
+      node.hidden = true;
+      if (item.kind === 'video' && mediaVideo) {
+        mediaVideo.pause();
+      }
+      if (mediaFail) {
+        mediaFail.hidden = false;
+      }
+    };
+    node.src = item.url;
+  }
+
+  function paintMediaArrows() {
+    if (mediaPrev && !mediaPrev.firstChild) {
+      mediaPrev.append(mediaGlyph(MEDIA_PREV, '16'));
+    }
+    if (mediaNext && !mediaNext.firstChild) {
+      mediaNext.append(mediaGlyph(MEDIA_NEXT, '16'));
+    }
+  }
+
+  paintMediaArrows();
+  if (mediaShade) {
+    mediaShade.addEventListener('click', (event) => {
+      if (event.target === mediaShade) {
+        closeMediaShade();
+      }
+    });
+  }
+  if (mediaPrev) {
+    mediaPrev.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      stepMedia(-1);
+    });
+  }
+  if (mediaNext) {
+    mediaNext.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      stepMedia(1);
+    });
   }
 
   function clampButton(className, text) {
@@ -1497,10 +1732,11 @@
       body.append(stamp);
     }
     body.append(chipRow);
-    if (chip.quote) {
+    const media = chipMediaList(chip);
+    if (chip.quote || media.length) {
       const follow = document.createElement('div');
       follow.className = 'follow';
-      follow.append(quoteNode(chip.quote));
+      follow.append(quoteNode(chip.quote, media));
       body.append(follow);
     }
     article.append(elbowNode(), body);
@@ -1939,6 +2175,9 @@
     taskY = y;
     taskParentId = parentId;
     taskReplyId = replyId || '';
+    if (taskMenuCreate) {
+      taskMenuCreate.hidden = mode !== 'pill';
+    }
     if (taskMenuLink) {
       taskMenuLink.hidden = mode !== 'pill';
     }
@@ -2043,6 +2282,342 @@
     }
     syncTaskSave();
     syncTaskConfirm();
+  }
+
+  function takeJiraEpics(raw) {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    return raw.filter(
+      (epic) =>
+        epic &&
+        typeof epic.name === 'string' &&
+        typeof epic.url === 'string' &&
+        typeof epic.key === 'string' &&
+        epic.name &&
+        epic.url &&
+        epic.key,
+    );
+  }
+
+  function closeJiraAuth() {
+    jiraBusy = false;
+    if (jiraAuth) {
+      jiraAuth.hidden = true;
+    }
+    syncJiraAuth();
+  }
+
+  function closeJiraCreate() {
+    jiraTicket += 1;
+    jiraSearchTicket += 1;
+    jiraBusy = false;
+    window.clearTimeout(jiraSearchTimer);
+    jiraParentId = '';
+    jiraEpic = null;
+    jiraSaved = [];
+    if (jiraCreate) {
+      jiraCreate.hidden = true;
+    }
+    if (jiraSearch) {
+      jiraSearch.value = '';
+    }
+    if (jiraTitle) {
+      jiraTitle.value = '';
+    }
+    if (jiraBody) {
+      jiraBody.value = '';
+    }
+    if (jiraHits) {
+      jiraHits.replaceChildren();
+    }
+    paintJiraEpic();
+    syncJiraSave();
+  }
+
+  function syncJiraAuth() {
+    if (!jiraAuthSave || !jiraEmail || !jiraToken || !jiraSite) {
+      return;
+    }
+    const ready = jiraEmail.value.trim() && jiraToken.value.trim() && jiraSite.value.trim();
+    jiraAuthSave.disabled = jiraBusy || !ready;
+    jiraEmail.disabled = jiraBusy;
+    jiraToken.disabled = jiraBusy;
+    jiraSite.disabled = jiraBusy;
+    if (jiraAuthCancel) {
+      jiraAuthCancel.disabled = jiraBusy;
+    }
+  }
+
+  function syncJiraSave() {
+    if (!jiraSave || !jiraTitle || !jiraBody || !jiraSearch) {
+      return;
+    }
+    const ready = jiraEpic && jiraTitle.value.trim() && jiraBody.value.trim();
+    jiraSave.disabled = jiraBusy || !ready;
+    jiraTitle.disabled = jiraBusy;
+    jiraBody.disabled = jiraBusy;
+    jiraSearch.disabled = jiraBusy;
+    if (jiraClose) {
+      jiraClose.disabled = jiraBusy;
+    }
+    if (jiraTypeBug) {
+      jiraTypeBug.disabled = jiraBusy;
+    }
+    if (jiraTypeIdea) {
+      jiraTypeIdea.disabled = jiraBusy;
+    }
+    if (jiraHits) {
+      jiraHits.querySelectorAll('button').forEach((button) => {
+        button.disabled = jiraBusy;
+      });
+    }
+  }
+
+  function paintJiraType() {
+    if (jiraTypeBug) {
+      jiraTypeBug.setAttribute('aria-pressed', jiraType === 'Bug' ? 'true' : 'false');
+    }
+    if (jiraTypeIdea) {
+      jiraTypeIdea.setAttribute('aria-pressed', jiraType === 'DevTaskFrontend' ? 'true' : 'false');
+    }
+  }
+
+  function paintJiraEpic() {
+    if (!jiraEpicLink || !jiraEpicEmpty || !jiraPicked) {
+      return;
+    }
+    if (!jiraEpic) {
+      jiraPicked.hidden = true;
+      jiraEpicLink.removeAttribute('href');
+      if (jiraPickedKey) {
+        jiraPickedKey.textContent = '';
+      }
+      if (jiraPickedName) {
+        jiraPickedName.textContent = '';
+      }
+      jiraEpicEmpty.hidden = false;
+      return;
+    }
+    jiraEpicEmpty.hidden = true;
+    jiraPicked.hidden = false;
+    jiraEpicLink.href = jiraEpic.url;
+    if (jiraPickedKey) {
+      jiraPickedKey.textContent = jiraEpic.key;
+    }
+    if (jiraPickedName) {
+      jiraPickedName.textContent = jiraEpic.name;
+    }
+  }
+
+  function paintJiraHits(epics, saved) {
+    if (!jiraHits) {
+      return;
+    }
+    jiraHits.replaceChildren();
+    if (jiraHint) {
+      jiraHint.textContent = saved ? 'Сохранённые' : 'Найдено в Jira';
+    }
+    if (epics.length === 0) {
+      const empty = document.createElement('p');
+      empty.className = 'bf-jira-empty';
+      empty.textContent = saved ? 'Нет сохранённых эпиков' : 'Ничего не найдено';
+      jiraHits.append(empty);
+    }
+    epics.forEach((epic) => {
+      const chosen = jiraEpic && jiraEpic.url === epic.url;
+      const row = document.createElement('div');
+      row.className = 'bf-jira-hit' + (chosen ? ' is-on' : '');
+      const pick = document.createElement('button');
+      pick.type = 'button';
+      pick.className = 'bf-jira-hit-pick';
+      pick.setAttribute('aria-pressed', chosen ? 'true' : 'false');
+      const name = document.createElement('span');
+      name.className = 'bf-jira-hit-name';
+      name.textContent = epic.name;
+      const key = document.createElement('span');
+      key.className = 'bf-jira-hit-key';
+      key.textContent = epic.key;
+      pick.append(key, name);
+      pick.disabled = jiraBusy;
+      pick.addEventListener('click', () => selectJiraEpic(epic));
+      row.append(pick);
+      if (saved) {
+        const drop = document.createElement('button');
+        drop.type = 'button';
+        drop.className = 'bf-jira-hit-drop';
+        drop.textContent = 'Убрать';
+        drop.disabled = jiraBusy;
+        drop.addEventListener('click', () => {
+          vscode.postMessage({ type: 'forgetJiraEpic', url: epic.url });
+        });
+        row.append(drop);
+      }
+      jiraHits.append(row);
+    });
+    if (jiraHitsBar && jiraHitsThumb) {
+      updateOverlay(jiraHits, jiraHitsBar, jiraHitsThumb);
+    }
+  }
+
+  function selectJiraEpic(epic) {
+    if (jiraBusy) {
+      return;
+    }
+    jiraEpic = epic;
+    const known = jiraSaved.some((item) => item.url === epic.url);
+    if (!known) {
+      jiraSaved = [epic].concat(jiraSaved.filter((item) => item.url !== epic.url));
+    }
+    if (jiraSearch) {
+      jiraSearch.value = '';
+    }
+    paintJiraEpic();
+    paintJiraHits(jiraSaved, true);
+    vscode.postMessage({ type: 'rememberJiraEpic', name: epic.name, url: epic.url });
+    syncJiraSave();
+  }
+
+  function openJiraAuth(message) {
+    closeJiraCreate();
+    jiraParentId = typeof message.parentId === 'string' ? message.parentId : '';
+    if (jiraEmail) {
+      jiraEmail.value = typeof message.email === 'string' ? message.email : '';
+    }
+    if (jiraToken) {
+      jiraToken.value = typeof message.token === 'string' ? message.token : '';
+    }
+    if (jiraSite) {
+      jiraSite.value = typeof message.site === 'string' ? message.site : '';
+    }
+    if (jiraAuth) {
+      jiraAuth.hidden = false;
+    }
+    syncJiraAuth();
+    if (jiraEmail) {
+      jiraEmail.focus();
+    }
+  }
+
+  function openJiraCreate(message) {
+    closeJiraAuth();
+    jiraTicket += 1;
+    jiraSearchTicket += 1;
+    jiraBusy = false;
+    jiraParentId = message.parentId;
+    jiraSaved = takeJiraEpics(message.epics);
+    jiraEpic = null;
+    if (jiraSearch) {
+      jiraSearch.value = '';
+    }
+    if (jiraTitle) {
+      jiraTitle.value = '';
+    }
+    if (jiraBody) {
+      jiraBody.value = typeof message.quote === 'string' ? message.quote : '';
+    }
+    jiraType = message.tone === 'idea' ? 'DevTaskFrontend' : 'Bug';
+    paintJiraType();
+    if (jiraCreateCard) {
+      jiraCreateCard.style.width = '';
+      jiraCreateCard.style.height = '';
+    }
+    paintJiraEpic();
+    paintJiraHits(jiraSaved, true);
+    if (jiraCreate) {
+      jiraCreate.hidden = false;
+      jiraCreate.scrollTop = 0;
+    }
+    syncJiraSave();
+    syncJiraShade();
+    if (jiraTitle) {
+      jiraTitle.focus();
+    }
+  }
+
+  function syncJiraShade() {
+    if (jiraCreate && jiraCreateBar && jiraCreateThumb) {
+      updateOverlay(jiraCreate, jiraCreateBar, jiraCreateThumb);
+    }
+    if (jiraBody && jiraBodyBar && jiraBodyThumb) {
+      updateOverlay(jiraBody, jiraBodyBar, jiraBodyThumb);
+    }
+  }
+
+  function submitJiraAuth() {
+    if (jiraBusy || !jiraEmail || !jiraToken || !jiraSite || !jiraParentId) {
+      return;
+    }
+    if (!jiraEmail.value.trim() || !jiraToken.value.trim() || !jiraSite.value.trim()) {
+      return;
+    }
+    jiraBusy = true;
+    syncJiraAuth();
+    vscode.postMessage({
+      type: 'saveJiraAuth',
+      parentId: jiraParentId,
+      email: jiraEmail.value.trim(),
+      token: jiraToken.value.trim(),
+      site: jiraSite.value.trim(),
+    });
+  }
+
+  function queueJiraSearch() {
+    window.clearTimeout(jiraSearchTimer);
+    if (!jiraSearch || jiraBusy) {
+      return;
+    }
+    const query = jiraSearch.value.trim();
+    if (!query) {
+      jiraSearchTicket += 1;
+      paintJiraHits(jiraSaved, true);
+      return;
+    }
+    jiraSearchTimer = window.setTimeout(() => {
+      jiraSearchTicket += 1;
+      vscode.postMessage({ type: 'searchJiraEpics', query: query, ticket: jiraSearchTicket });
+    }, 300);
+  }
+
+  function submitJiraCreate() {
+    if (jiraBusy || !jiraEpic || !jiraTitle || !jiraBody || !jiraParentId) {
+      return;
+    }
+    const title = jiraTitle.value.trim();
+    const body = jiraBody.value.trim();
+    if (!title || !body) {
+      return;
+    }
+    jiraBusy = true;
+    syncJiraSave();
+    vscode.postMessage({
+      type: 'createJiraIssue',
+      parentId: jiraParentId,
+      url: jiraEpic.url,
+      title: title,
+      body: body,
+      issueType: jiraType,
+      ticket: jiraTicket,
+    });
+  }
+
+  function onJiraResult(message) {
+    const notice = typeof message.notice === 'string' ? message.notice : '';
+    if (notice) {
+      showNotice(notice, 'error');
+    }
+    if (message.ticket !== jiraTicket) {
+      return;
+    }
+    jiraBusy = false;
+    if (message.accepted === true) {
+      closeJiraCreate();
+      return;
+    }
+    syncJiraSave();
+    if (!jiraSearch || !jiraSearch.value.trim()) {
+      paintJiraHits(jiraSaved, true);
+    }
   }
 
   function onFixClick(button) {
@@ -4664,6 +5239,18 @@
     if (event.key !== 'Escape') {
       return;
     }
+    if (mediaShade && !mediaShade.hidden) {
+      closeMediaShade();
+      return;
+    }
+    if (jiraCreate && !jiraCreate.hidden) {
+      closeJiraCreate();
+      return;
+    }
+    if (jiraAuth && !jiraAuth.hidden) {
+      closeJiraAuth();
+      return;
+    }
     if (taskPanel && !taskPanel.hidden) {
       closeTaskPanel();
       return;
@@ -5337,6 +5924,16 @@
     closeFixMenu();
     openFixEdit(id);
   });
+  taskMenuCreate?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const parentId = taskParentId;
+    closeTaskMenu();
+    if (!parentId) {
+      return;
+    }
+    vscode.postMessage({ type: 'openJiraCreate', parentId: parentId });
+  });
   taskMenuLink?.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
@@ -5371,6 +5968,101 @@
     event.preventDefault();
     closeTaskConfirm();
   });
+  jiraAuthCard?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitJiraAuth();
+  });
+  jiraEmail?.addEventListener('input', () => syncJiraAuth());
+  jiraToken?.addEventListener('input', () => syncJiraAuth());
+  jiraSite?.addEventListener('input', () => syncJiraAuth());
+  jiraAuthCancel?.addEventListener('click', (event) => {
+    event.preventDefault();
+    closeJiraAuth();
+  });
+  jiraAuth?.addEventListener('click', (event) => {
+    if (event.target === jiraAuth) {
+      closeJiraAuth();
+    }
+  });
+  jiraCreateCard?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    submitJiraCreate();
+  });
+  jiraClose?.addEventListener('click', (event) => {
+    event.preventDefault();
+    closeJiraCreate();
+  });
+  jiraCreate?.addEventListener('click', (event) => {
+    if (event.target === jiraCreate) {
+      closeJiraCreate();
+    }
+  });
+  jiraEpicLink?.addEventListener('click', (event) => {
+    event.preventDefault();
+    const url = jiraEpic ? jiraEpic.url : '';
+    if (!url) {
+      return;
+    }
+    vscode.postMessage({ type: 'openTaskLink', url: url });
+  });
+  jiraTypeBug?.addEventListener('click', () => {
+    if (jiraBusy) {
+      return;
+    }
+    jiraType = 'Bug';
+    paintJiraType();
+  });
+  jiraTypeIdea?.addEventListener('click', () => {
+    if (jiraBusy) {
+      return;
+    }
+    jiraType = 'DevTaskFrontend';
+    paintJiraType();
+  });
+  jiraResize?.addEventListener('pointerdown', (event) => {
+    if (!jiraCreateCard || !jiraCreate) {
+      return;
+    }
+    event.preventDefault();
+    const box = jiraCreateCard.getBoundingClientRect();
+    jiraDrag = { x: event.clientX, y: event.clientY, w: box.width, h: box.height };
+    jiraResize.setPointerCapture(event.pointerId);
+  });
+  jiraResize?.addEventListener('pointermove', (event) => {
+    if (!jiraDrag || !jiraCreateCard || !jiraCreate) {
+      return;
+    }
+    const room = jiraCreate.getBoundingClientRect();
+    const width = Math.min(Math.max(400, room.width - 32), Math.max(400, jiraDrag.w + event.clientX - jiraDrag.x));
+    const height = Math.min(Math.max(600, room.height - 32), Math.max(600, jiraDrag.h + event.clientY - jiraDrag.y));
+    jiraCreateCard.style.width = width + 'px';
+    jiraCreateCard.style.height = height + 'px';
+    syncJiraShade();
+  });
+  jiraResize?.addEventListener('pointerup', () => {
+    jiraDrag = null;
+  });
+  jiraResize?.addEventListener('pointercancel', () => {
+    jiraDrag = null;
+  });
+  jiraSearch?.addEventListener('input', () => queueJiraSearch());
+  jiraSearch?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+    }
+  });
+  jiraTitle?.addEventListener('input', () => syncJiraSave());
+  jiraBody?.addEventListener('input', () => {
+    syncJiraSave();
+    syncJiraShade();
+  });
+  jiraBody?.addEventListener('scroll', () => syncJiraShade());
+  jiraHits?.addEventListener('scroll', () => {
+    if (jiraHits && jiraHitsBar && jiraHitsThumb) {
+      updateOverlay(jiraHits, jiraHitsBar, jiraHitsThumb);
+    }
+  });
+  jiraCreate?.addEventListener('scroll', () => syncJiraShade());
   fixAndroid?.addEventListener('change', () => {
     keepOneOs(fixAndroid, fixIos, fixAndroid);
   });
@@ -5723,6 +6415,7 @@
   fixesList?.addEventListener('scroll', updateFixesBar);
   window.addEventListener('resize', updateBar);
   window.addEventListener('resize', updateFixesBar);
+  window.addEventListener('resize', syncJiraShade);
 
   window.addEventListener('message', (event) => {
     const message = event.data;
@@ -5908,6 +6601,61 @@
     }
     if (message.type === 'rewriteResult') {
       finishRewrite(message);
+      return;
+    }
+    if (message.type === 'jiraAuth') {
+      jiraBusy = false;
+      openJiraAuth(message);
+      return;
+    }
+    if (message.type === 'jiraAuthResult') {
+      jiraBusy = false;
+      syncJiraAuth();
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
+      return;
+    }
+    if (message.type === 'jiraCreate') {
+      jiraBusy = false;
+      if (message.ok === true) {
+        openJiraCreate(message);
+      } else if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
+      return;
+    }
+    if (message.type === 'jiraSearch') {
+      if (message.ticket !== jiraSearchTicket) {
+        return;
+      }
+      if (message.ok === true) {
+        paintJiraHits(takeJiraEpics(message.epics), false);
+      } else if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
+      return;
+    }
+    if (message.type === 'jiraEpics') {
+      jiraSaved = takeJiraEpics(message.epics);
+      if (jiraEpic && !jiraSaved.some((epic) => epic.url === jiraEpic.url)) {
+        jiraEpic = null;
+        paintJiraEpic();
+        syncJiraSave();
+      }
+      if (jiraSearch && !jiraSearch.value.trim() && jiraCreate && !jiraCreate.hidden) {
+        paintJiraHits(jiraSaved, true);
+      }
+      return;
+    }
+    if (message.type === 'jiraResult') {
+      onJiraResult(message);
+      return;
+    }
+    if (message.type === 'jiraNotice') {
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
       return;
     }
     if (message.type === 'sendResult' && message.task === true) {
