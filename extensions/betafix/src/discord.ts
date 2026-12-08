@@ -47,6 +47,15 @@ export interface ChipMedia {
   host: 'discord';
 }
 
+/** Fresh bytes of one picture or video from a chip message. */
+export interface ChipFile {
+  /** `chipMediaKey` of the url the panel already shows. */
+  key: string;
+  name: string;
+  bytes: Uint8Array;
+  kind: 'image' | 'video';
+}
+
 export interface Chip {
   id: string;
   title: string;
@@ -2351,6 +2360,111 @@ interface MediaFile {
   url: string;
   kind: 'image' | 'video';
   host: 'discord';
+}
+
+/** Path of a Discord media url, without the host and the expiring query. */
+export function chipMediaKey(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:') {
+      return '';
+    }
+    const host = parsed.hostname.toLowerCase();
+    const discord =
+      host === 'discordapp.com' ||
+      host.endsWith('.discordapp.com') ||
+      host === 'discordapp.net' ||
+      host.endsWith('.discordapp.net');
+    return discord ? parsed.pathname : '';
+  } catch {
+    return '';
+  }
+}
+
+/** File name Discord stored in the url path. */
+export function chipFileName(url: string, kind: 'image' | 'video'): string {
+  let base = '';
+  try {
+    base = decodeURIComponent(new URL(url).pathname.split('/').pop() ?? '');
+  } catch {
+    base = '';
+  }
+  base = base.replace(/[\r\n\\/]/g, '').replace(/"/g, '').trim();
+  if (!base || base === '.' || base === '..') {
+    return kind === 'video' ? 'video.mp4' : 'image.png';
+  }
+  return base.length > 120 ? base.slice(-120) : base;
+}
+
+/**
+ * Re-reads the chip message and downloads the pictures and videos whose keys are requested.
+ * Stored panel urls expire, so only the fresh message urls are fetched.
+ */
+export async function readChipFiles(
+  token: string,
+  channelId: string,
+  messageId: string,
+  urls: string[],
+): Promise<ChipFile[]> {
+  if (!snowflake(channelId) || !snowflake(messageId)) {
+    return [];
+  }
+  const wanted = new Set<string>();
+  for (const url of urls) {
+    const key = chipMediaKey(url);
+    if (key) {
+      wanted.add(key);
+    }
+  }
+  if (wanted.size === 0) {
+    return [];
+  }
+  const body = await discordSend(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (!body) {
+    return [];
+  }
+  const files: ChipFile[] = [];
+  const names = new Set<string>();
+  for (const item of chipMedia(body.embeds, body.attachments)) {
+    const key = chipMediaKey(item.url);
+    if (!key || !wanted.has(key)) {
+      continue;
+    }
+    wanted.delete(key);
+    const bytes = await downloadFile(item.url);
+    if (!bytes) {
+      continue;
+    }
+    files.push({
+      key,
+      name: uniqueChipFileName(chipFileName(item.url, item.kind), names),
+      bytes,
+      kind: item.kind,
+    });
+  }
+  return files;
+}
+
+function uniqueChipFileName(name: string, used: Set<string>): string {
+  if (!used.has(name)) {
+    used.add(name);
+    return name;
+  }
+  const dot = name.lastIndexOf('.');
+  const stem = dot > 0 ? name.slice(0, dot) : name;
+  const ext = dot > 0 ? name.slice(dot) : '';
+  let index = 2;
+  let next = `${stem}-${index}${ext}`;
+  while (used.has(next)) {
+    index += 1;
+    next = `${stem}-${index}${ext}`;
+  }
+  used.add(next);
+  return next;
 }
 
 function chipMedia(embeds: unknown, attachments: unknown): ChipMedia[] {

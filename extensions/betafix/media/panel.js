@@ -172,6 +172,7 @@
   const jiraBody = document.getElementById('bf-jira-body');
   const jiraBodyBar = document.getElementById('bf-jira-body-bar');
   const jiraBodyThumb = document.getElementById('bf-jira-body-thumb');
+  const jiraFiles = document.getElementById('bf-jira-files');
   const jiraSave = document.getElementById('bf-jira-save');
   const jiraTypeBug = document.getElementById('bf-jira-type-bug');
   const jiraTypeIdea = document.getElementById('bf-jira-type-idea');
@@ -278,6 +279,9 @@
   let jiraSearchTimer = 0;
   let jiraType = 'Bug';
   let jiraDrag = null;
+  let jiraMedia = [];
+  let jiraRow = [];
+  let jiraMediaDrag = '';
   let fixEditSavedDialog = '';
   const releaseById = new Map();
   let pendingFlash = '';
@@ -2325,9 +2329,13 @@
     if (jiraTitle) {
       jiraTitle.value = '';
     }
+    jiraMedia = [];
+    jiraRow = [];
+    jiraMediaDrag = '';
     if (jiraBody) {
-      jiraBody.value = '';
+      jiraBody.replaceChildren();
     }
+    paintJiraFiles();
     if (jiraHits) {
       jiraHits.replaceChildren();
     }
@@ -2353,10 +2361,11 @@
     if (!jiraSave || !jiraTitle || !jiraBody || !jiraSearch) {
       return;
     }
-    const ready = jiraEpic && jiraTitle.value.trim() && jiraBody.value.trim();
+    const ready = jiraEpic && jiraTitle.value.trim() && jiraBodyText().trim();
     jiraSave.disabled = jiraBusy || !ready;
     jiraTitle.disabled = jiraBusy;
-    jiraBody.disabled = jiraBusy;
+    jiraBody.contentEditable = jiraBusy ? 'false' : 'true';
+    jiraBody.setAttribute('aria-disabled', jiraBusy ? 'true' : 'false');
     jiraSearch.disabled = jiraBusy;
     if (jiraClose) {
       jiraClose.disabled = jiraBusy;
@@ -2372,6 +2381,12 @@
         button.disabled = jiraBusy;
       });
     }
+    document.querySelectorAll('.bf-jira-x').forEach((button) => {
+      button.disabled = jiraBusy;
+    });
+    document.querySelectorAll('.bf-jira-file').forEach((square) => {
+      square.draggable = !jiraBusy;
+    });
   }
 
   function paintJiraType() {
@@ -2513,9 +2528,13 @@
     if (jiraTitle) {
       jiraTitle.value = '';
     }
+    jiraMedia = takeJiraMedia(message.media);
+    jiraRow = jiraMedia.slice();
     if (jiraBody) {
-      jiraBody.value = typeof message.quote === 'string' ? message.quote : '';
+      const quote = typeof message.quote === 'string' ? message.quote : '';
+      jiraBody.replaceChildren(document.createTextNode(quote));
     }
+    paintJiraFiles();
     jiraType = message.tone === 'idea' ? 'DevTaskFrontend' : 'Bug';
     paintJiraType();
     if (jiraCreateCard) {
@@ -2579,12 +2598,323 @@
     }, 300);
   }
 
+  function takeJiraMedia(raw) {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const seen = new Set();
+    const items = [];
+    raw.forEach((item) => {
+      if (!item || (item.kind !== 'image' && item.kind !== 'video') || item.host !== 'discord') {
+        return;
+      }
+      if (typeof item.url !== 'string' || !/^https:\/\/\S+$/.test(item.url) || seen.has(item.url)) {
+        return;
+      }
+      seen.add(item.url);
+      items.push({
+        url: item.url,
+        kind: item.kind,
+        poster: typeof item.poster === 'string' ? item.poster : '',
+        host: 'discord',
+      });
+    });
+    return items;
+  }
+
+  function jiraBodyText() {
+    return readJiraParts().reduce((sum, part) => sum + (part.kind === 'text' ? part.text : ''), '');
+  }
+
+  function readJiraParts() {
+    const parts = [];
+    let text = '';
+    const flush = () => {
+      parts.push({ kind: 'text', text: text });
+      text = '';
+    };
+    const walk = (node) => {
+      node.childNodes.forEach((child) => {
+        if (child.nodeType === Node.TEXT_NODE) {
+          text += child.textContent || '';
+          return;
+        }
+        if (child.nodeName === 'BR') {
+          text += '\n';
+          return;
+        }
+        if (child.nodeType === Node.ELEMENT_NODE && child.classList.contains('bf-jira-inline')) {
+          flush();
+          const width = Number(child.dataset.width);
+          const height = Number(child.dataset.height);
+          parts.push({
+            kind: 'media',
+            url: child.dataset.url || '',
+            width: Number.isFinite(width) ? width : 0,
+            height: Number.isFinite(height) ? height : 0,
+          });
+          return;
+        }
+        if (child.nodeName === 'DIV' || child.nodeName === 'P') {
+          if (text.length > 0 && !text.endsWith('\n')) {
+            text += '\n';
+          }
+          walk(child);
+          return;
+        }
+        walk(child);
+      });
+    };
+    if (jiraBody) {
+      walk(jiraBody);
+    }
+    flush();
+    return parts;
+  }
+
+  function paintJiraFiles() {
+    if (!jiraFiles) {
+      return;
+    }
+    jiraFiles.replaceChildren();
+    if (!jiraRow.length) {
+      jiraFiles.hidden = true;
+      return;
+    }
+    jiraFiles.hidden = false;
+    jiraRow.forEach((item) => {
+      jiraFiles.append(jiraFileSquare(item));
+    });
+  }
+
+  function jiraPoster(item) {
+    return item.kind === 'video' && /^https:\/\/\S+$/.test(String(item.poster || '')) ? item.poster : '';
+  }
+
+  function jiraX(label) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bf-jira-x';
+    button.setAttribute('aria-label', label);
+    button.append(mediaGlyph(NOTICE_CLOSE, '12'));
+    return button;
+  }
+
+  function jiraFileSquare(item) {
+    const square = document.createElement('div');
+    square.className = 'bf-jira-file';
+    square.draggable = !jiraBusy;
+    const video = item.kind === 'video';
+    square.setAttribute('aria-label', video ? 'Видео' : 'Изображение');
+    const poster = jiraPoster(item);
+    if (video && !poster) {
+      square.append(mediaGlyph(PLAY_LARGE, '16'));
+    } else {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.draggable = false;
+      image.src = poster || item.url;
+      if (video) {
+        image.addEventListener('error', () => {
+          image.replaceWith(mediaGlyph(PLAY_LARGE, '16'));
+        });
+      }
+      square.append(image);
+    }
+    const close = jiraX('Убрать из вложений');
+    close.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    close.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      jiraRow = jiraRow.filter((media) => media.url !== item.url);
+      paintJiraFiles();
+      syncJiraSave();
+    });
+    square.append(close);
+    square.addEventListener('click', (event) => {
+      if (event.target instanceof Element && event.target.closest('.bf-jira-x')) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      openJiraMedia(jiraRow, item);
+    });
+    square.addEventListener('dragstart', (event) => {
+      if (event.target instanceof Element && event.target.closest('.bf-jira-x')) {
+        event.preventDefault();
+        return;
+      }
+      jiraMediaDrag = item.url;
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'copy';
+        event.dataTransfer.setData('text/plain', item.url);
+      }
+    });
+    square.addEventListener('dragend', () => {
+      jiraMediaDrag = '';
+    });
+    return square;
+  }
+
+  function jiraInlineBlock(item) {
+    const block = document.createElement('div');
+    block.className = 'bf-jira-inline';
+    block.contentEditable = 'false';
+    block.dataset.url = item.url;
+    block.dataset.width = '150';
+    block.dataset.height = '150';
+    const video = item.kind === 'video';
+    const poster = jiraPoster(item);
+    if (video && !poster) {
+      block.classList.add('is-plate');
+      block.append(mediaGlyph(PLAY_LARGE, '28'));
+    } else {
+      const image = document.createElement('img');
+      image.alt = '';
+      image.draggable = false;
+      image.src = poster || item.url;
+      image.addEventListener('load', () => {
+        const width = image.naturalWidth;
+        const height = image.naturalHeight;
+        if (width > 0 && height > 0) {
+          block.dataset.width = String(Math.max(1, Math.round((150 * width) / height)));
+          block.dataset.height = '150';
+        }
+      });
+      if (video) {
+        image.addEventListener('error', () => {
+          block.classList.add('is-plate');
+          image.replaceWith(mediaGlyph(PLAY_LARGE, '28'));
+          block.dataset.width = '150';
+          block.dataset.height = '150';
+        });
+      }
+      block.append(image);
+    }
+    const close = jiraX('Убрать из текста');
+    close.addEventListener('pointerdown', (event) => {
+      event.stopPropagation();
+    });
+    close.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      removeJiraInline(block);
+    });
+    block.append(close);
+    block.addEventListener('pointerdown', (event) => {
+      if (event.target instanceof Element && event.target.closest('.bf-jira-x')) {
+        return;
+      }
+      event.preventDefault();
+    });
+    block.addEventListener('click', (event) => {
+      if (event.target instanceof Element && event.target.closest('.bf-jira-x')) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      openJiraMedia(jiraInlineItems(), item);
+    });
+    return block;
+  }
+
+  function jiraInlineItems() {
+    if (!jiraBody) {
+      return [];
+    }
+    return Array.from(jiraBody.querySelectorAll('.bf-jira-inline'))
+      .map((node) => jiraMedia.find((media) => media.url === node.dataset.url))
+      .filter((media) => Boolean(media));
+  }
+
+  function openJiraMedia(items, item) {
+    const list = items.filter((media) => media && media.url);
+    const index = list.findIndex((media) => media.url === item.url);
+    openMediaShade(list, index < 0 ? 0 : index);
+  }
+
+  function isJiraInline(node) {
+    return Boolean(node && node.nodeType === Node.ELEMENT_NODE && node.classList.contains('bf-jira-inline'));
+  }
+
+  function removeJiraInline(block) {
+    const prev = block.previousSibling;
+    const next = block.nextSibling;
+    block.remove();
+    if (prev && next && !isJiraInline(prev) && !isJiraInline(next)) {
+      if (prev.nodeType === Node.TEXT_NODE && next.nodeType === Node.TEXT_NODE) {
+        prev.textContent = (prev.textContent || '') + (next.textContent || '');
+        next.remove();
+      } else if (prev.nodeType === Node.ELEMENT_NODE && next.nodeType === Node.ELEMENT_NODE) {
+        while (next.firstChild) {
+          prev.append(next.firstChild);
+        }
+        next.remove();
+      }
+    }
+    syncJiraSave();
+    syncJiraShade();
+  }
+
+  function insertJiraMedia(url, x, y) {
+    if (!jiraBody || jiraBusy) {
+      return;
+    }
+    const item = jiraMedia.find((media) => media.url === url);
+    if (!item || jiraBody.querySelector('.bf-jira-inline[data-url="' + CSS.escape(item.url) + '"]')) {
+      return;
+    }
+    const block = jiraInlineBlock(item);
+    const pos = document.caretPositionFromPoint(x, y);
+    const node = pos && jiraBody.contains(pos.offsetNode) ? pos.offsetNode : null;
+    const host = node ? (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement) : null;
+    const inline = host && host.closest ? host.closest('.bf-jira-inline') : null;
+    if (inline && jiraBody.contains(inline)) {
+      const rect = inline.getBoundingClientRect();
+      inline.insertAdjacentElement(y > rect.top + rect.height / 2 ? 'afterend' : 'beforebegin', block);
+    } else if (node && node.nodeType === Node.TEXT_NODE) {
+      const range = document.createRange();
+      const length = node.textContent ? node.textContent.length : 0;
+      range.setStart(node, Math.max(0, Math.min(pos.offset, length)));
+      range.collapse(true);
+      range.insertNode(block);
+    } else if (host && jiraBody.contains(host)) {
+      host.insertBefore(block, host.childNodes[pos.offset] || null);
+    } else {
+      jiraBody.append(block);
+    }
+    syncJiraSave();
+    syncJiraShade();
+  }
+
+  function insertJiraText(text) {
+    if (!jiraBody || !text) {
+      return;
+    }
+    const selection = window.getSelection();
+    if (!selection || selection.rangeCount === 0 || !jiraBody.contains(selection.anchorNode)) {
+      jiraBody.append(document.createTextNode(text));
+      return;
+    }
+    const range = selection.getRangeAt(0);
+    range.deleteContents();
+    const node = document.createTextNode(text);
+    range.insertNode(node);
+    range.setStartAfter(node);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
   function submitJiraCreate() {
     if (jiraBusy || !jiraEpic || !jiraTitle || !jiraBody || !jiraParentId) {
       return;
     }
     const title = jiraTitle.value.trim();
-    const body = jiraBody.value.trim();
+    const parts = readJiraParts();
+    const body = parts.reduce((sum, part) => sum + (part.kind === 'text' ? part.text : ''), '').trim();
     if (!title || !body) {
       return;
     }
@@ -2596,6 +2926,12 @@
       url: jiraEpic.url,
       title: title,
       body: body,
+      parts: parts.map((part) =>
+        part.kind === 'text'
+          ? { kind: 'text', text: part.text }
+          : { kind: 'media', url: part.url, width: part.width, height: part.height },
+      ),
+      attach: jiraRow.map((item) => item.url),
       issueType: jiraType,
       ticket: jiraTicket,
     });
@@ -6057,6 +6393,43 @@
     syncJiraShade();
   });
   jiraBody?.addEventListener('scroll', () => syncJiraShade());
+  jiraBody?.addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter' || event.isComposing) {
+      return;
+    }
+    event.preventDefault();
+    insertJiraText('\n');
+    syncJiraSave();
+    syncJiraShade();
+  });
+  jiraBody?.addEventListener('paste', (event) => {
+    event.preventDefault();
+    const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+    insertJiraText(text);
+    syncJiraSave();
+    syncJiraShade();
+  });
+  jiraBody?.addEventListener('dragover', (event) => {
+    const files = event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files');
+    if (!jiraMediaDrag && !files) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = jiraMediaDrag ? 'copy' : 'none';
+    }
+  });
+  jiraBody?.addEventListener('drop', (event) => {
+    const url = jiraMediaDrag || (event.dataTransfer ? event.dataTransfer.getData('text/plain') : '');
+    if (!jiraMedia.some((item) => item.url === url)) {
+      if (event.dataTransfer && Array.from(event.dataTransfer.types).includes('Files')) {
+        event.preventDefault();
+      }
+      return;
+    }
+    event.preventDefault();
+    insertJiraMedia(url, event.clientX, event.clientY);
+  });
   jiraHits?.addEventListener('scroll', () => {
     if (jiraHits && jiraHitsBar && jiraHitsThumb) {
       updateOverlay(jiraHits, jiraHitsBar, jiraHitsThumb);

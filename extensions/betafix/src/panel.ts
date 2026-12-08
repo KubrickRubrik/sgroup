@@ -52,7 +52,11 @@ import {
   readThreadText,
   startThread,
   taskNote,
+  chipFileName,
+  chipMediaKey,
+  readChipFiles,
   type Chip,
+  type ChipFile,
   type ClearReport,
   type CopyReport,
   type DiscordEmbed,
@@ -65,6 +69,7 @@ import {
   createIssue,
   epicKeyFromUrl,
   epicOnSite,
+  issueMediaId,
   issueTypeForTone,
   JIRA_EMAIL,
   JIRA_SITE,
@@ -73,7 +78,11 @@ import {
   jiraSite,
   jiraToken,
   searchEpics,
+  uploadIssueFile,
+  writeIssueDescription,
   type JiraAuth,
+  type JiraDescriptionBlock,
+  type JiraDescriptionMedia,
   type JiraEpicHit,
   type JiraEpicRef,
 } from './jira';
@@ -214,7 +223,15 @@ type ViewMessage =
   | { type: 'jiraAuth'; parentId: string; email: string; token: string; site: string }
   | { type: 'jiraAuthResult'; ok: false; notice: string }
   | { type: 'jiraCreate'; ok: false; notice: string }
-  | { type: 'jiraCreate'; ok: true; parentId: string; quote: string; tone: 'error' | 'idea'; epics: JiraEpicHit[] }
+  | {
+      type: 'jiraCreate';
+      ok: true;
+      parentId: string;
+      quote: string;
+      tone: 'error' | 'idea';
+      epics: JiraEpicHit[];
+      media: Chip['media'];
+    }
   | { type: 'jiraSearch'; ticket: number; ok: true; epics: JiraEpicHit[] }
   | { type: 'jiraSearch'; ticket: number; ok: false; notice: string }
   | { type: 'jiraEpics'; epics: JiraEpicHit[] }
@@ -281,6 +298,105 @@ interface SyncHole {
 }
 
 type ReadySession = Extract<SessionResult, { ok: true }>;
+
+interface JiraDocPartText {
+  kind: 'text';
+  text: string;
+}
+
+interface JiraDocPartMedia {
+  kind: 'media';
+  url: string;
+  width: number;
+  height: number;
+}
+
+interface JiraDoc {
+  text: string;
+  parts: Array<JiraDocPartText | JiraDocPartMedia>;
+  files: Chip['media'];
+}
+
+function jiraDocument(chip: Chip, parts: unknown, attach: unknown, fallback: string): JiraDoc {
+  const allowed = new Map(chip.media.map((item) => [chipMediaKey(item.url), item]));
+  const parsed = jiraDocParts(parts, allowed);
+  const text = parsed ? parsed.reduce((sum, part) => sum + (part.kind === 'text' ? part.text : ''), '') : fallback;
+  const docParts = parsed ?? [{ kind: 'text', text: fallback }];
+  const keys = new Set<string>();
+  if (Array.isArray(attach)) {
+    for (const url of attach) {
+      if (typeof url === 'string') {
+        const key = chipMediaKey(url);
+        if (key && allowed.has(key)) {
+          keys.add(key);
+        }
+      }
+    }
+  }
+  for (const part of docParts) {
+    if (part.kind === 'media') {
+      const key = chipMediaKey(part.url);
+      if (key) {
+        keys.add(key);
+      }
+    }
+  }
+  const files: Chip['media'] = [];
+  const seen = new Set<string>();
+  for (const item of chip.media) {
+    const key = chipMediaKey(item.url);
+    if (!key || !keys.has(key) || seen.has(key)) {
+      continue;
+    }
+    seen.add(key);
+    files.push(item);
+  }
+  return { text, parts: docParts, files };
+}
+
+function jiraDocParts(
+  value: unknown,
+  allowed: Map<string, Chip['media'][number]>,
+): Array<JiraDocPartText | JiraDocPartMedia> | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const parts: Array<JiraDocPartText | JiraDocPartMedia> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const row = item as { kind?: unknown; text?: unknown; url?: unknown; width?: unknown };
+    if (row.kind === 'text' && typeof row.text === 'string') {
+      parts.push({ kind: 'text', text: row.text });
+    } else if (row.kind === 'media' && typeof row.url === 'string') {
+      const media = allowed.get(chipMediaKey(row.url));
+      if (!media) {
+        continue;
+      }
+      const width = typeof row.width === 'number' && row.width > 0 && row.width <= 4000 ? Math.round(row.width) : 150;
+      parts.push({ kind: 'media', url: media.url, width, height: 150 });
+    }
+    if (parts.length >= 80) {
+      break;
+    }
+  }
+  return parts;
+}
+
+function jiraFileNotice(missed: string[], inline: string[]): string {
+  const missedNames = [...new Set(missed.filter(Boolean))];
+  const inlineNames = [...new Set(inline.filter(Boolean))];
+  const lines: string[] = [];
+  if (missedNames.length > 0) {
+    lines.push(`Не прикрепились: ${missedNames.join(', ')}`);
+  }
+  if (inlineNames.length > 0) {
+    lines.push(`Не встали в текст: ${inlineNames.join(', ')}`);
+  }
+  const notice = lines.join('. ');
+  return notice.length > 400 ? `${notice.slice(0, 399)}…` : notice;
+}
 
 export function attachBetaPanel(
   panel: vscode.WebviewPanel,
@@ -685,6 +801,8 @@ class BetaSession implements vscode.Disposable {
         row.body,
         typeof row.issueType === 'string' ? row.issueType : '',
         typeof row.ticket === 'number' ? row.ticket : 0,
+        row.parts,
+        row.attach,
       );
       return;
     }
@@ -3546,14 +3664,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'jiraAuth', parentId, ...fields });
       return;
     }
-    this.post({
-      type: 'jiraCreate',
-      ok: true,
-      parentId,
-      quote: chip.quote,
-      tone: chip.tone === 'idea' ? 'idea' : 'error',
-      epics: this.jiraEpicViews(),
-    });
+    this.post(this.jiraCreateMessage(chip));
   }
 
   private async saveJiraSecrets(email: string, token: string, site: string, parentId = ''): Promise<void> {
@@ -3592,14 +3703,19 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'jiraCreate', ok: false, notice: SEND_REFUSED });
       return;
     }
-    this.post({
+    this.post(this.jiraCreateMessage(chip));
+  }
+
+  private jiraCreateMessage(chip: Chip): ViewMessage {
+    return {
       type: 'jiraCreate',
       ok: true,
-      parentId,
+      parentId: chip.id,
       quote: chip.quote,
       tone: chip.tone === 'idea' ? 'idea' : 'error',
       epics: this.jiraEpicViews(),
-    });
+      media: chip.media,
+    };
   }
 
   private async searchJiraEpics(query: string, ticket: number): Promise<void> {
@@ -3676,6 +3792,8 @@ class BetaSession implements vscode.Disposable {
     body: string,
     issueType: string,
     ticket: number,
+    parts: unknown,
+    attach: unknown,
   ): Promise<void> {
     if (!this.canWriteTask()) {
       this.jiraResult(ticket, false, TASK_DENIED);
@@ -3695,12 +3813,13 @@ class BetaSession implements vscode.Disposable {
       this.jiraResult(ticket, false, auth ? JIRA_SITE_EPIC : JIRA_FIELDS);
       return;
     }
+    const doc = jiraDocument(chip, parts, attach, body);
     const named = this.jiraEpics.find((item) => item.url === epic.url);
     const created = await createIssue(
       auth,
       named ?? epic,
       title,
-      body,
+      doc.text,
       issueType === 'Bug' || issueType === 'DevTaskFrontend' ? issueType : issueTypeForTone(chip.tone),
     );
     if (this.disposed) {
@@ -3710,13 +3829,21 @@ class BetaSession implements vscode.Disposable {
       this.jiraResult(ticket, false, created.detail);
       return;
     }
+    const filesNotice = await this.landChipFiles(auth, created.url, chip, doc);
+    if (this.disposed) {
+      return;
+    }
     this.deliveryNotice = '';
     const wrote = await this.postIntoThread(parentId, taskNote(created.url));
     if (this.disposed) {
       return;
     }
     if (!wrote) {
-      this.jiraResult(ticket, false, `${noticeWithReason(SEND_REFUSED, this.deliveryNotice)}. ${JIRA_LEFT}`);
+      this.jiraResult(
+        ticket,
+        false,
+        this.withFileNotice(`${noticeWithReason(SEND_REFUSED, this.deliveryNotice)}. ${JIRA_LEFT}`, filesNotice),
+      );
       return;
     }
     const refreshed = await this.refreshThread(parentId);
@@ -3724,10 +3851,113 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (!refreshed) {
-      this.jiraResult(ticket, false, `${noticeWithReason(SEND_ERROR, this.deliveryNotice)}. ${JIRA_LEFT}`);
+      this.jiraResult(
+        ticket,
+        false,
+        this.withFileNotice(`${noticeWithReason(SEND_ERROR, this.deliveryNotice)}. ${JIRA_LEFT}`, filesNotice),
+      );
       return;
     }
-    this.jiraResult(ticket, true);
+    this.jiraResult(ticket, true, filesNotice || undefined);
+  }
+
+  private withFileNotice(notice: string, filesNotice: string): string {
+    if (!filesNotice) {
+      return notice;
+    }
+    return `${notice} ${filesNotice}`;
+  }
+
+  private async landChipFiles(auth: JiraAuth, issueUrl: string, chip: Chip, doc: JiraDoc): Promise<string> {
+    if (doc.files.length === 0) {
+      return '';
+    }
+    const issueKey = epicKeyFromUrl(issueUrl);
+    const labels = new Map(doc.files.map((item) => [chipMediaKey(item.url), chipFileName(item.url, item.kind)]));
+    if (!issueKey || !this.token || !this.channelId) {
+      return jiraFileNotice(
+        doc.files.map((item) => labels.get(chipMediaKey(item.url)) ?? ''),
+        [],
+      );
+    }
+    const downloaded = await readChipFiles(
+      this.token,
+      this.channelId,
+      chip.id,
+      doc.files.map((item) => item.url),
+    );
+    if (this.disposed) {
+      return '';
+    }
+    const byKey = new Map<string, ChipFile>(downloaded.map((file) => [file.key, file]));
+    const missed: string[] = [];
+    const uploaded = new Map<string, { id: string; name: string; video: boolean }>();
+    for (const media of doc.files) {
+      const key = chipMediaKey(media.url);
+      const file = byKey.get(key);
+      if (!file) {
+        missed.push(labels.get(key) ?? chipFileName(media.url, media.kind));
+        continue;
+      }
+      const stored = await uploadIssueFile(auth, issueKey, file);
+      if (this.disposed) {
+        return '';
+      }
+      if (!stored.ok) {
+        missed.push(file.name);
+        continue;
+      }
+      uploaded.set(key, { id: stored.id, name: file.name, video: file.kind === 'video' });
+    }
+    const inlineMissed: string[] = [];
+    const blocks: Array<JiraDescriptionBlock | JiraDescriptionMedia> = [];
+    for (const part of doc.parts) {
+      if (part.kind === 'text') {
+        blocks.push(part);
+        continue;
+      }
+      const file = uploaded.get(chipMediaKey(part.url));
+      if (!file) {
+        continue;
+      }
+      const mediaId = await issueMediaId(auth, file.id);
+      if (this.disposed) {
+        return '';
+      }
+      if (!mediaId) {
+        inlineMissed.push(file.name);
+        continue;
+      }
+      blocks.push({
+        kind: 'media',
+        id: mediaId,
+        name: file.name,
+        video: file.video,
+        width: part.width,
+        height: part.height,
+      });
+    }
+    if (blocks.some((block) => block.kind === 'media')) {
+      const wrote = await writeIssueDescription(auth, issueKey, blocks);
+      if (this.disposed) {
+        return '';
+      }
+      if (!wrote.ok) {
+        const mediaBlocks = blocks.filter((block): block is JiraDescriptionMedia => block.kind === 'media');
+        const videos = mediaBlocks.filter((block) => block.video);
+        const rest = blocks.filter((block) => block.kind !== 'media' || !block.video);
+        if (videos.length > 0 && rest.length > 0) {
+          const again = await writeIssueDescription(auth, issueKey, rest);
+          if (this.disposed) {
+            return '';
+          }
+          inlineMissed.push(...(again.ok ? videos : mediaBlocks).map((block) => block.name));
+        } else {
+          inlineMissed.push(...mediaBlocks.map((block) => block.name));
+        }
+      }
+    }
+    return jiraFileNotice(missed, inlineMissed);
   }
 
   private async rememberHook(channelId: string, hook: DiscordHook): Promise<void> {
@@ -4615,11 +4845,12 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       </div>
       <label class="bf-task-label" for="bf-jira-title">Название</label>
       <input id="bf-jira-title" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" />
-      <label class="bf-task-label" for="bf-jira-body">Текст</label>
+      <label class="bf-task-label" id="bf-jira-body-label">Текст</label>
       <div class="bf-jira-body">
-        <textarea id="bf-jira-body" spellcheck="true"></textarea>
+        <div id="bf-jira-body" class="bf-jira-doc" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="bf-jira-body-label" spellcheck="true"></div>
         <div id="bf-jira-body-bar" class="bf-overlay" hidden><div id="bf-jira-body-thumb" class="bf-overlay-thumb"></div></div>
       </div>
+      <div id="bf-jira-files" class="bf-jira-files" hidden></div>
       <button id="bf-jira-save" class="bf-task-save" type="submit" disabled>Сохранить</button>
       <button id="bf-jira-resize" class="bf-jira-resize" type="button" aria-label="Размер окна"></button>
     </form>

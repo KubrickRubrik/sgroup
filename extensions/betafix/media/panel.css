@@ -3171,11 +3171,13 @@ button.bf-talk-thanks-chip:focus-visible {
   font-size: 13px;
   height: 100%;
   line-height: 18px;
-  min-height: 160px;
+  min-height: calc(12 * 18px + 12px);
+  overflow-x: hidden;
   overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 6px 8px;
-  resize: none;
   scrollbar-width: none;
+  white-space: pre-wrap;
   width: 100%;
 }
 
@@ -3183,7 +3185,111 @@ button.bf-talk-thanks-chip:focus-visible {
   outline: 1px solid var(--vscode-focusBorder);
 }
 
-#bf-jira-body:disabled {
+#bf-jira-body[aria-disabled='true'] {
+  cursor: default;
+  opacity: 0.35;
+}
+
+.bf-jira-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.bf-jira-files[hidden] {
+  display: none;
+}
+
+.bf-jira-file {
+  background: #222833;
+  border: 1px solid #515c70;
+  border-radius: 4px;
+  color: #f3f4f6;
+  cursor: grab;
+  display: inline-flex;
+  flex: 0 0 70px;
+  height: 70px;
+  overflow: hidden;
+  position: relative;
+  width: 70px;
+}
+
+.bf-jira-file img {
+  display: block;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+  width: 100%;
+}
+
+.bf-jira-file svg {
+  display: block;
+  height: 16px;
+  margin: auto;
+  width: 16px;
+}
+
+.bf-jira-inline {
+  clear: both;
+  cursor: pointer;
+  display: block;
+  margin: 4px 0;
+  max-width: 100%;
+  position: relative;
+  width: max-content;
+}
+
+.bf-jira-inline img {
+  display: block;
+  height: auto;
+  max-height: 150px;
+  max-width: 100%;
+  width: auto;
+}
+
+.bf-jira-inline.is-plate {
+  align-items: center;
+  background: #222833;
+  border: 1px solid #515c70;
+  border-radius: 4px;
+  color: #f3f4f6;
+  display: flex;
+  height: 150px;
+  justify-content: center;
+  width: 150px;
+}
+
+.bf-jira-inline.is-plate svg {
+  display: block;
+  height: 28px;
+  width: 28px;
+}
+
+.bf-jira-x {
+  align-items: center;
+  background: rgba(16, 18, 24, 0.72);
+  border: none;
+  border-radius: 2px;
+  color: #f3f4f6;
+  cursor: pointer;
+  display: flex;
+  height: 16px;
+  justify-content: center;
+  padding: 0;
+  position: absolute;
+  right: 1px;
+  top: 1px;
+  width: 16px;
+}
+
+.bf-jira-x svg {
+  display: block;
+  height: 12px;
+  margin: 0;
+  width: 12px;
+}
+
+.bf-jira-x:disabled {
   cursor: default;
   opacity: 0.35;
 }

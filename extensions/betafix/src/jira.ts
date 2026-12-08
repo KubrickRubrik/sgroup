@@ -193,6 +193,139 @@ export async function createIssue(
   return { ok: true, url: epicUrl(auth.site, created) };
 }
 
+export interface JiraUpload {
+  name: string;
+  bytes: Uint8Array;
+  kind: 'image' | 'video';
+}
+
+export interface JiraDescriptionBlock {
+  kind: 'text';
+  text: string;
+}
+
+export interface JiraDescriptionMedia {
+  kind: 'media';
+  id: string;
+  name: string;
+  video: boolean;
+  width: number;
+  height: number;
+}
+
+/** One file on the new issue. Scoped tokens only accept the gateway, same as JSON calls. */
+export async function uploadIssueFile(
+  auth: JiraAuth,
+  issueKey: string,
+  file: JiraUpload,
+): Promise<{ ok: true; id: string } | { ok: false; detail: string }> {
+  const key = issueKey.trim().toUpperCase();
+  if (!projectKey(key) || !file.name || file.bytes.byteLength === 0) {
+    return { ok: false, detail: 'Нечего прикреплять' };
+  }
+  const gate = await jiraGate(auth);
+  if (!gate.ok) {
+    return { ok: false, detail: gate.detail };
+  }
+  const packed = jiraMultipart(file.name, fileMime(file.name, file.kind), file.bytes);
+  try {
+    const response = await fetch(`${GATEWAY}/${gate.cloudId}/rest/api/3/issue/${encodeURIComponent(key)}/attachments`, {
+      method: 'POST',
+      headers: {
+        Authorization: gate.authorization,
+        Accept: 'application/json',
+        'X-Atlassian-Token': 'no-check',
+        'Content-Type': packed.contentType,
+      },
+      body: packed.body,
+      signal: AbortSignal.timeout(60_000),
+    });
+    const text = await response.text();
+    let body: unknown;
+    if (text) {
+      try {
+        body = JSON.parse(text) as unknown;
+      } catch {
+        body = undefined;
+      }
+    }
+    if (!response.ok) {
+      return { ok: false, detail: jiraDetail(response.status, body) };
+    }
+    const id = attachmentId(body);
+    if (!id) {
+      return { ok: false, detail: 'Jira не вернула вложение' };
+    }
+    return { ok: true, id };
+  } catch {
+    return { ok: false, detail: 'Нет ответа от Jira' };
+  }
+}
+
+/** Media Services id hidden in the attachment redirect. Empty when Jira does not send it. */
+export async function issueMediaId(auth: JiraAuth, attachmentId: string): Promise<string> {
+  const id = attachmentId.trim();
+  if (!/^\d+$/.test(id)) {
+    return '';
+  }
+  const gate = await jiraGate(auth);
+  if (!gate.ok) {
+    return '';
+  }
+  try {
+    const response = await fetch(`${GATEWAY}/${gate.cloudId}/rest/api/3/attachment/content/${id}`, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: {
+        Authorization: gate.authorization,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const location = response.headers.get('location') ?? '';
+    const match = location.match(/\/file\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+    return match ? match[1] : '';
+  } catch {
+    return '';
+  }
+}
+
+/** Replaces the issue description with text paragraphs and file media in the given order. */
+export async function writeIssueDescription(
+  auth: JiraAuth,
+  issueKey: string,
+  blocks: Array<JiraDescriptionBlock | JiraDescriptionMedia>,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  const key = issueKey.trim().toUpperCase();
+  if (!projectKey(key)) {
+    return { ok: false, detail: 'Нет ключа задачи' };
+  }
+  const content: unknown[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'text') {
+      const paragraph = adfParagraph(block.text);
+      if (paragraph) {
+        content.push(paragraph);
+      }
+      continue;
+    }
+    if (!block.id) {
+      continue;
+    }
+    content.push(mediaBlock(block));
+  }
+  if (content.length === 0) {
+    return { ok: false, detail: 'Пустое описание' };
+  }
+  const called = await jiraCall(auth, 'PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, {
+    fields: { description: { type: 'doc', version: 1, content } },
+  });
+  if (!called.ok) {
+    return { ok: false, detail: called.detail || 'Jira не записала описание' };
+  }
+  return { ok: true };
+}
+
 function isIssueKey(value: string): boolean {
   return /^[A-Z][A-Z0-9]+-\d+$/i.test(value.trim());
 }
@@ -243,6 +376,18 @@ function jqlQuote(value: string): string {
 }
 
 function adf(text: string): unknown {
+  const paragraph = adfParagraph(text);
+  return {
+    type: 'doc',
+    version: 1,
+    content: paragraph ? [paragraph] : [{ type: 'paragraph', content: [] }],
+  };
+}
+
+function adfParagraph(text: string): unknown | undefined {
+  if (!text) {
+    return undefined;
+  }
   const content: unknown[] = [];
   const lines = text.split('\n');
   lines.forEach((line, index) => {
@@ -253,10 +398,107 @@ function adf(text: string): unknown {
       content.push({ type: 'text', text: line });
     }
   });
+  if (content.length === 0) {
+    return undefined;
+  }
+  return { type: 'paragraph', content };
+}
+
+function mediaBlock(block: JiraDescriptionMedia): unknown {
+  const width = block.width > 0 ? block.width : 150;
+  const height = block.height > 0 ? block.height : 150;
   return {
-    type: 'doc',
-    version: 1,
-    content: [{ type: 'paragraph', content }],
+    type: 'mediaSingle',
+    attrs: { layout: 'align-start', width, height },
+    content: [
+      {
+        type: 'media',
+        attrs: {
+          id: block.id,
+          type: 'file',
+          collection: '',
+          alt: block.name,
+          width,
+          height,
+        },
+      },
+    ],
+  };
+}
+
+function fileMime(name: string, kind: 'image' | 'video'): string {
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  if (kind === 'video') {
+    if (ext === 'webm') {
+      return 'video/webm';
+    }
+    if (ext === 'mov') {
+      return 'video/quicktime';
+    }
+    if (ext === 'ogg' || ext === 'ogv') {
+      return 'video/ogg';
+    }
+    return 'video/mp4';
+  }
+  if (ext === 'jpg' || ext === 'jpeg') {
+    return 'image/jpeg';
+  }
+  if (ext === 'gif') {
+    return 'image/gif';
+  }
+  if (ext === 'webp') {
+    return 'image/webp';
+  }
+  if (ext === 'bmp') {
+    return 'image/bmp';
+  }
+  if (ext === 'avif') {
+    return 'image/avif';
+  }
+  return 'image/png';
+}
+
+function jiraMultipart(
+  name: string,
+  mime: string,
+  bytes: Uint8Array,
+): { body: Uint8Array; contentType: string } {
+  const boundary = `BetaFix${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`;
+  const fileName = name.replace(/[\r\n"]/g, '');
+  const encoder = new TextEncoder();
+  const head = encoder.encode(
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: ${mime}\r\n\r\n`,
+  );
+  const tail = encoder.encode(`\r\n--${boundary}--\r\n`);
+  const body = new Uint8Array(head.byteLength + bytes.byteLength + tail.byteLength);
+  body.set(head, 0);
+  body.set(bytes, head.byteLength);
+  body.set(tail, head.byteLength + bytes.byteLength);
+  return { body, contentType: `multipart/form-data; boundary=${boundary}` };
+}
+
+function attachmentId(body: unknown): string {
+  const list = Array.isArray(body) ? body : [body];
+  const row = asRecord(list[0]);
+  const id = row && (typeof row.id === 'string' || typeof row.id === 'number') ? String(row.id).trim() : '';
+  return /^\d+$/.test(id) ? id : '';
+}
+
+async function jiraGate(auth: JiraAuth): Promise<{ ok: true; cloudId: string; authorization: string } | { ok: false; detail: string }> {
+  const email = jiraEmail(auth.email);
+  const token = jiraToken(auth.token);
+  const site = jiraSite(auth.site);
+  if (!email || !token || !site) {
+    return { ok: false, detail: 'Нет почты, токена или сайта Jira' };
+  }
+  const cloudId = await resolveCloudId(site);
+  if (!cloudId) {
+    return { ok: false, detail: 'Не удалось прочитать сайт Jira' };
+  }
+  return {
+    ok: true,
+    cloudId,
+    authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
   };
 }
 
@@ -294,25 +536,19 @@ interface JiraCall {
 
 async function jiraCall(
   auth: JiraAuth,
-  method: 'GET' | 'POST',
+  method: 'GET' | 'POST' | 'PUT',
   path: string,
   payload?: unknown,
 ): Promise<JiraCall> {
-  const email = jiraEmail(auth.email);
-  const token = jiraToken(auth.token);
-  const site = jiraSite(auth.site);
-  if (!email || !token || !site) {
-    return { ok: false, status: 0, body: undefined, detail: 'Нет почты, токена или сайта Jira' };
-  }
-  const cloudId = await resolveCloudId(site);
-  if (!cloudId) {
-    return { ok: false, status: 0, body: undefined, detail: 'Не удалось прочитать сайт Jira' };
+  const gate = await jiraGate(auth);
+  if (!gate.ok) {
+    return { ok: false, status: 0, body: undefined, detail: gate.detail };
   }
   try {
-    const response = await fetch(`${GATEWAY}/${cloudId}${path}`, {
+    const response = await fetch(`${GATEWAY}/${gate.cloudId}${path}`, {
       method,
       headers: {
-        Authorization: `Basic ${Buffer.from(`${email}:${token}`).toString('base64')}`,
+        Authorization: gate.authorization,
         Accept: 'application/json',
         ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}),
       },
