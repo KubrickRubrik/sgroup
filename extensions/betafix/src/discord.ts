@@ -1,6 +1,6 @@
 const API = 'https://discord.com/api/v10';
 export const PAGE = 10;
-const THREAD_INITIAL = 3;
+const THREAD_INITIAL = 5;
 const THREAD_PAGE = 5;
 const USER_TYPES = new Set([0, 19, 20, 23]);
 const THREAD_CREATED = 18;
@@ -79,6 +79,8 @@ export interface Chip {
   text: string;
   /** Pictures and videos on an error or idea chip. Empty for talk and release chips. */
   media: ChipMedia[];
+  /** True when the thread has a `beta_duplicate` note. That note is not shown. */
+  duplicate: boolean;
   release?: ReleaseFix;
 }
 
@@ -160,7 +162,8 @@ export async function listThreadReplies(
     .filter((reply): reply is TimedReply => reply !== undefined)
     .sort(byTimeThenId);
   const hasMore = replies.length > pageSize;
-  const shown = hasMore ? replies.slice(replies.length - pageSize) : replies;
+  const page = hasMore ? replies.slice(replies.length - pageSize) : replies;
+  const shown = page.filter((reply) => !isBetaDuplicateNote(reply.text));
   return { ok: true, page: { replies: shown.map(stripTime), hasMore } };
 }
 
@@ -1307,6 +1310,47 @@ export function isBetaTaskNote(text: string): boolean {
   return text.split('\n').some((line) => line.trim() === 'beta_task');
 }
 
+export const DUPLICATE_NOTE = 'beta_duplicate';
+
+export function isBetaDuplicateNote(text: string): boolean {
+  return text.split('\n').some((line) => line.trim() === DUPLICATE_NOTE);
+}
+
+/** Newest pages of a thread. `hiddenOnly` means the walk reached the end and saw no other message. */
+export async function scanThreadDuplicate(
+  token: string,
+  threadId: string,
+): Promise<{ ok: true; ids: string[]; hiddenOnly: boolean } | { ok: false; detail: string }> {
+  if (!snowflake(threadId)) {
+    return { ok: false, detail: 'ветка не задана' };
+  }
+  const ids: string[] = [];
+  let other = false;
+  let before = '';
+  for (let page = 0; page < 3; page += 1) {
+    const listed = await listMessages(token, threadId, before ? { before, limit: 100 } : { limit: 100 });
+    if (!listed.ok) {
+      return { ok: false, detail: listed.detail };
+    }
+    for (const chip of listed.page.chips) {
+      if (isBetaDuplicateNote(chip.text)) {
+        ids.push(chip.id);
+      } else {
+        other = true;
+      }
+    }
+    const more = Boolean(listed.page.hasMore && listed.page.oldestId && listed.page.oldestId !== before);
+    if (!more) {
+      return { ok: true, ids, hiddenOnly: !other };
+    }
+    if (ids.length > 0 && other) {
+      return { ok: true, ids, hiddenOnly: false };
+    }
+    before = listed.page.oldestId;
+  }
+  return { ok: true, ids, hiddenOnly: false };
+}
+
 export function betaTaskUrl(text: string): string {
   const match = text.match(/\[задачу\]\((https?:\/\/[^)\s]+)\)/i);
   return match?.[1] ?? '';
@@ -2295,6 +2339,7 @@ function talkChip(id: string, face: DiscordFace, text: string, timestamp: string
     avatar: face.avatar,
     text,
     media: [],
+    duplicate: false,
   };
 }
 
@@ -2749,6 +2794,7 @@ function asChip(value: unknown): Chip | undefined {
       avatar: '',
       text: '',
       media: chipMedia(row.embeds, row.attachments),
+      duplicate: false,
     };
   }
   const reply = asReply(value);
@@ -2776,6 +2822,7 @@ function asChip(value: unknown): Chip | undefined {
     avatar: reply.avatar,
     text: reply.text,
     media: [],
+    duplicate: false,
   };
 }
 
@@ -2814,6 +2861,7 @@ function releaseChip(row: {
     avatar: webhook ? author.avatar : '',
     text: typeof row.content === 'string' ? row.content : '',
     media: [],
+    duplicate: false,
     release: {
       n: releaseNumberOf(parsedField(fields, 'n')),
       ownerName,

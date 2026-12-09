@@ -33,6 +33,8 @@ export interface ProfilePrefs {
   bagsPageSize: number;
   /** How many release-fix messages one load requests. */
   fixesPageSize: number;
+  /** Bugs page: show a thread when its message loads. Off still fetches the thread and leaves it collapsed. */
+  bagsShowThread: boolean;
   /** Open profile links in the IDE browser. Off asks, then opens the system browser. */
   openLinksInCursor: boolean;
   /** Open Bugs-page task chips in the IDE browser. Off opens the system browser. */
@@ -84,6 +86,7 @@ export function defaultPrefs(activeProjectId: number | null = null): ProfilePref
     fixesPollSec: 30,
     bagsPageSize: PAGE_SIZE_DEFAULT,
     fixesPageSize: PAGE_SIZE_DEFAULT,
+    bagsShowThread: false,
     openLinksInCursor: true,
     openTaskLinksInIde: false,
     textModel: TEXT_MODEL_DEFAULT,
@@ -104,6 +107,7 @@ export function clonePrefs(prefs: ProfilePrefs): ProfilePrefs {
     fixesPollSec: prefs.fixesPollSec,
     bagsPageSize: prefs.bagsPageSize,
     fixesPageSize: prefs.fixesPageSize,
+    bagsShowThread: prefs.bagsShowThread,
     openLinksInCursor: prefs.openLinksInCursor,
     openTaskLinksInIde: prefs.openTaskLinksInIde,
     textModel: prefs.textModel,
@@ -299,6 +303,7 @@ function normalizePrefs(value: unknown): ProfilePrefs {
     fixesPollSec: snapPollSec(asNum(row.fixesPollSec, base.fixesPollSec)),
     bagsPageSize: snapPageSize(asNum(row.bagsPageSize, base.bagsPageSize)),
     fixesPageSize: snapPageSize(asNum(row.fixesPageSize, base.fixesPageSize)),
+    bagsShowThread: asBool(row.bagsShowThread, base.bagsShowThread),
     openLinksInCursor: asBool(row.openLinksInCursor, base.openLinksInCursor),
     openTaskLinksInIde: asBool(row.openTaskLinksInIde, base.openTaskLinksInIde),
     textModel: asText(row.textModel).toLowerCase() || base.textModel,

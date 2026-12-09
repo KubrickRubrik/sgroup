@@ -48,6 +48,8 @@ import {
   patchReleaseEnabled,
   patchReleaseFlag,
   patchReleaseText,
+  DUPLICATE_NOTE,
+  scanThreadDuplicate,
   patchThreadNote,
   deleteThreadNote,
   readThreadText,
@@ -175,6 +177,7 @@ const ALREADY_FIX = 'Одному из сообщений в ответах уж
 const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
 const PUBLISH_FAILED = 'Не удалось изменить публикацию';
 const FLAG_FAILED = 'Не удалось изменить состояние';
+const DUPLICATE_FAILED = 'Не удалось изменить дубликат';
 const PUBLISH_DISCORD = 'Не удалось обновить Discord';
 const PUBLISH_SPLIT = 'Состояние в базе и в Discord разъехалось';
 const REPORT_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -210,9 +213,11 @@ interface ShellMessage {
   fonts: FontView;
   bagsPageSize: number;
   fixesPageSize: number;
+  bagsShowThread: boolean;
   locks: string[];
   loadedThreadIds: string[];
-  sortOldest: boolean;
+  sortOldestBags: boolean;
+  sortOldestFixes: boolean;
   showErrors: boolean;
   showIdeas: boolean;
   showMessages: boolean;
@@ -226,9 +231,9 @@ type ViewMessage =
   | { type: 'auth'; error?: string; busy?: boolean; key?: string }
   | { type: 'status'; text: string; spin?: boolean }
   | { type: 'chips'; chips: Chip[]; mode: 'replace' | 'prepend' | 'append' | 'arrive'; hasMore: boolean }
-  | { type: 'fixChips'; chips: Chip[]; mode: 'replace' | 'append'; hasMore: boolean; notice?: string }
-  | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean; force?: boolean }
-  | { type: 'threadIdle'; id: string }
+  | { type: 'fixChips'; chips: Chip[]; mode: 'replace' | 'append' | 'prepend'; hasMore: boolean; notice?: string }
+  | { type: 'thread'; id: string; replies: Reply[]; mode: 'replace' | 'prepend'; hasMore: boolean; force?: boolean; reveal?: boolean }
+  | { type: 'threadIdle'; id: string; notice?: string }
   | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
   | { type: 'fixBody'; id: string; ok: false }
   | { type: 'sendResult'; accepted: boolean; notice?: string; task?: boolean; ticket?: number }
@@ -267,6 +272,7 @@ type ViewMessage =
   | { type: 'jiraEdit'; ok: false; ticket: number; notice: string; fallback?: boolean }
   | { type: 'enabledResult'; id: string; ok: boolean; enabled?: boolean; notice?: string }
   | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
+  | { type: 'duplicateResult'; id: string; ok: boolean; value?: boolean; notice?: string }
   | { type: 'editResult'; id: string; ok: boolean; notice?: string; chip?: Chip }
   | { type: 'banner'; text: string }
   | { type: 'rewriteResult'; field: string; id: number; ok: true; text: string }
@@ -275,6 +281,7 @@ type ViewMessage =
   | ShellMessage
   | { type: 'fonts'; fonts: FontView }
   | { type: 'pageSizes'; bagsPageSize: number; fixesPageSize: number }
+  | { type: 'bagsShowThread'; value: boolean }
   | { type: 'locks'; locks: string[] }
   | { type: 'profileKey'; error: string }
   | { type: 'refreshing'; active: boolean }
@@ -601,7 +608,8 @@ class BetaSession implements vscode.Disposable {
   private busy = false;
   private loadingOlder = false;
   private hasMore = false;
-  private sortOldest = false;
+  private sortOldestBags = false;
+  private sortOldestFixes = false;
   private showErrors = true;
   private showIdeas = true;
   private showMessages = true;
@@ -628,6 +636,8 @@ class BetaSession implements vscode.Disposable {
   private chips: Chip[] = [];
   private readonly threads = new Map<string, ThreadState>();
   private readonly opening = new Set<string>();
+  /** Latest show/hide choice for a thread fetch that is still in flight. */
+  private readonly threadReveal = new Map<string, boolean>();
   private readonly loadingReplies = new Set<string>();
   private channelId = '';
   private fixChannelId = '';
@@ -922,7 +932,7 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (row.type === 'toggleSort') {
-      await this.toggleSort();
+      await this.toggleSort(row.page === 'fixes' ? 'fixes' : 'bags');
       return;
     }
     if (row.type === 'applyFilters') {
@@ -938,7 +948,11 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     if (row.type === 'openThread' && typeof row.id === 'string') {
-      await this.openThread(row.id);
+      await this.openThread(row.id, row.reveal === true);
+      return;
+    }
+    if (row.type === 'setBagsShowThread' && typeof row.value === 'boolean') {
+      await this.setBagsShowThread(row.value);
       return;
     }
     if (row.type === 'openTaskLink' && typeof row.url === 'string') {
@@ -1059,6 +1073,9 @@ class BetaSession implements vscode.Disposable {
       (row.field === 'release' || row.field === 'thanks')
     ) {
       await this.setFlag(row.id, row.fixId, row.field, row.value === true, row.webhook === true);
+    }
+    if (row.type === 'setDuplicate' && typeof row.id === 'string' && typeof row.value === 'boolean') {
+      await this.setDuplicate(row.id, row.value);
     }
     if (row.type === 'editFix' && typeof row.id === 'string' && typeof row.fixId === 'number') {
       await this.editFix(
@@ -1922,6 +1939,26 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
+  private async setBagsShowThread(value: boolean): Promise<void> {
+    if (!this.session) {
+      return;
+    }
+    if (this.prefs.bagsShowThread === value) {
+      this.postBagsShowThread();
+      return;
+    }
+    this.prefs = { ...clonePrefs(this.prefs), bagsShowThread: value };
+    if (!(await this.persist())) {
+      return;
+    }
+    this.settings?.push(this.prefs);
+    this.postBagsShowThread();
+  }
+
+  private postBagsShowThread(): void {
+    this.post({ type: 'bagsShowThread', value: this.prefs.bagsShowThread });
+  }
+
   private async setOpenLinksInCursor(value: boolean): Promise<void> {
     if (!this.session || this.prefs.openLinksInCursor === value) {
       return;
@@ -2302,7 +2339,7 @@ class BetaSession implements vscode.Disposable {
       this.fetchNewest = '';
       this.postShell();
       this.post({ type: 'status', text: '', spin: true });
-      const page = await this.pullVisible(this.sortOldest ? { after: '0' } : undefined);
+      const page = await this.pullVisible(this.sortOldestBags ? { after: '0' } : undefined);
       if (this.disposed || generation !== this.pollGeneration) {
         return;
       }
@@ -2397,6 +2434,12 @@ class BetaSession implements vscode.Disposable {
     const chips = await this.attachSearchThreads(page, generation, channelId, matched);
     if (!chips) {
       return;
+    }
+    if (page === 'bags') {
+      await this.stampDuplicates(chips);
+      if (this.disposed || generation !== this.searchGen[page]) {
+        return;
+      }
     }
     this.searchSnap[page] = chips;
     this.searchHold[page] = true;
@@ -2533,7 +2576,10 @@ class BetaSession implements vscode.Disposable {
       this.postFix([], 'replace', false);
       return false;
     }
-    const page = await this.pullChannel(this.fixChannelId);
+    const page = await this.pullChannel(
+      this.fixChannelId,
+      this.sortOldestFixes ? { after: '0' } : undefined,
+    );
     if (this.disposed || generation !== this.pollGeneration) {
       return false;
     }
@@ -2544,13 +2590,14 @@ class BetaSession implements vscode.Disposable {
       this.postFix([], 'replace', false, ask ? '' : dataError(page.detail));
       return ask;
     }
-    this.fixChips = page.chips;
+    const chips = this.sortOldestFixes ? [...page.chips].reverse() : page.chips;
+    this.fixChips = chips;
     this.fixNewest = page.newest;
-    if (page.chips.length === 0) {
+    if (chips.length === 0) {
       this.postFix([], 'replace', page.hasMore, NO_DATA);
       return false;
     }
-    this.postFix(page.chips, 'replace', page.hasMore);
+    this.postFix(chips, 'replace', page.hasMore);
     return false;
   }
 
@@ -2609,7 +2656,7 @@ class BetaSession implements vscode.Disposable {
     // The interval appends at the bottom, and only messages newer than the live head.
     if (
       this.searchHold.bags ||
-      this.sortOldest ||
+      this.sortOldestBags ||
       this.pollingBags ||
       this.loadingOlder ||
       this.busy ||
@@ -2628,7 +2675,7 @@ class BetaSession implements vscode.Disposable {
         new Set(this.chips.map((chip) => chip.id)),
         (chip) => this.keepChip(chip),
       );
-      if (!fresh || this.disposed || generation !== this.pollGeneration || this.sortOldest) {
+      if (!fresh || this.disposed || generation !== this.pollGeneration || this.sortOldestBags) {
         return;
       }
       if (strictlyNewer(fresh.newest, this.fetchNewest)) {
@@ -2652,7 +2699,14 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async pollFixes(): Promise<void> {
-    if (this.searchHold.fixes || this.pollingFixes || !this.token || !this.fixChannelId) {
+    // Oldest-first stays on the start of the channel. New releases land above that page.
+    if (
+      this.searchHold.fixes ||
+      this.sortOldestFixes ||
+      this.pollingFixes ||
+      !this.token ||
+      !this.fixChannelId
+    ) {
       return;
     }
     const generation = this.pollGeneration;
@@ -2709,6 +2763,7 @@ class BetaSession implements vscode.Disposable {
     const gap = head.page.hasMore && strictlyNewer(head.page.oldestId, cursor);
     if (!gap) {
       await take(head.page.chips);
+      await this.stampDuplicates(collected);
       return { chips: collected, newest: head.page.newestId };
     }
     let edge = cursor;
@@ -2727,6 +2782,7 @@ class BetaSession implements vscode.Disposable {
       }
       edge = page.page.newestId;
     }
+    await this.stampDuplicates(collected);
     return { chips: collected, newest };
   }
 
@@ -2767,16 +2823,20 @@ class BetaSession implements vscode.Disposable {
     this.fixView = undefined;
   }
 
-  private postFix(chips: Chip[], mode: 'replace' | 'append', hasMore: boolean, notice = ''): void {
+  private postFix(chips: Chip[], mode: 'replace' | 'append' | 'prepend', hasMore: boolean, notice = ''): void {
     this.fixHasMore = hasMore;
     this.fixView = { type: 'fixChips', chips: this.fixChips, mode: 'replace', hasMore, notice };
     this.post({ type: 'fixChips', chips, mode, hasMore, notice });
   }
 
-  private async toggleSort(): Promise<void> {
-    this.sortOldest = !this.sortOldest;
+  private async toggleSort(page: 'bags' | 'fixes'): Promise<void> {
+    if (page === 'fixes') {
+      this.sortOldestFixes = !this.sortOldestFixes;
+    } else {
+      this.sortOldestBags = !this.sortOldestBags;
+    }
     this.postShell();
-    await this.reloadChannel({ keepSearch: true });
+    await this.reloadChannel({ keepSearch: true, only: page });
   }
 
   private async applyFilters(
@@ -2858,7 +2918,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private orderChips(chips: Chip[]): Chip[] {
-    return this.sortOldest ? [...chips].reverse() : chips;
+    return this.sortOldestBags ? [...chips].reverse() : chips;
   }
 
   private async pullVisible(
@@ -2880,12 +2940,12 @@ class BetaSession implements vscode.Disposable {
       hasMore = page.page.hasMore;
       if (!oldest) {
         oldest = page.page.oldestId;
-      } else if (!this.sortOldest && page.page.oldestId) {
+      } else if (!this.sortOldestBags && page.page.oldestId) {
         oldest = page.page.oldestId;
       }
       if (!newest) {
         newest = page.page.newestId;
-      } else if (this.sortOldest && page.page.newestId) {
+      } else if (this.sortOldestBags && page.page.newestId) {
         newest = page.page.newestId;
       }
       const visible: Chip[] = [];
@@ -2900,15 +2960,51 @@ class BetaSession implements vscode.Disposable {
       if (!hasMore || collected.length >= limit) {
         break;
       }
-      const edge = this.sortOldest ? page.page.newestId : page.page.oldestId;
+      const edge = this.sortOldestBags ? page.page.newestId : page.page.oldestId;
       if (!edge) {
         break;
       }
-      cursor = this.sortOldest ? { after: edge } : { before: edge };
+      cursor = this.sortOldestBags ? { after: edge } : { before: edge };
     }
     this.fetchOldest = oldest;
     this.fetchNewest = newest;
+    await this.stampDuplicates(collected);
     return { ok: true, chips: collected, hasMore };
+  }
+
+  private async stampDuplicates(chips: Chip[]): Promise<void> {
+    if (!this.token) {
+      return;
+    }
+    const pending = chips.filter(
+      (chip) =>
+        !chip.release &&
+        (chip.tone === 'error' || chip.tone === 'idea') &&
+        chip.threadId.length > 0 &&
+        chip.replyCount > 0,
+    );
+    let cursor = 0;
+    const run = async (): Promise<void> => {
+      while (cursor < pending.length) {
+        const chip = pending[cursor];
+        cursor += 1;
+        if (this.disposed) {
+          return;
+        }
+        const scanned = await scanThreadDuplicate(this.token, chip.threadId);
+        if (!scanned.ok || this.disposed) {
+          continue;
+        }
+        if (scanned.ids.length > 0) {
+          chip.duplicate = true;
+        }
+        if (scanned.hiddenOnly) {
+          chip.replyCount = 0;
+        }
+      }
+    };
+    const width = Math.min(4, pending.length);
+    await Promise.all(Array.from({ length: width }, () => run()));
   }
 
   private async persist(): Promise<boolean> {
@@ -2945,7 +3041,7 @@ class BetaSession implements vscode.Disposable {
     if (this.loadingOlder) {
       return;
     }
-    const edge = this.sortOldest ? this.fetchNewest : this.fetchOldest;
+    const edge = this.sortOldestBags ? this.fetchNewest : this.fetchOldest;
     if (!this.hasMore || !this.token || !this.channelId || !edge) {
       this.post({ type: 'idle' });
       return;
@@ -2953,7 +3049,7 @@ class BetaSession implements vscode.Disposable {
     this.loadingOlder = true;
     try {
       const page = await this.pullVisible(
-        this.sortOldest ? { after: edge } : { before: edge },
+        this.sortOldestBags ? { after: edge } : { before: edge },
         new Set(this.chips.map((chip) => chip.id)),
       );
       if (this.disposed) {
@@ -2981,14 +3077,15 @@ class BetaSession implements vscode.Disposable {
     }
   }
 
-  private async openThread(id: string): Promise<void> {
-    if (this.prefs.locks.includes(id)) {
-      this.post({ type: 'threadIdle', id });
-      return;
-    }
+  private async openThread(id: string, reveal: boolean): Promise<void> {
     const chip = this.chipById(id);
     if (!chip?.threadId || chip.replyCount <= 0 || !this.token) {
       this.post({ type: 'threadIdle', id });
+      return;
+    }
+    const wanted = reveal && !this.prefs.locks.includes(id);
+    if (this.opening.has(id)) {
+      this.threadReveal.set(id, wanted);
       return;
     }
     const known = this.threads.get(id);
@@ -2999,21 +3096,26 @@ class BetaSession implements vscode.Disposable {
         replies: known.replies,
         hasMore: known.hasMore,
         mode: 'replace',
+        reveal: wanted,
       });
       return;
     }
-    if (this.opening.has(id)) {
-      return;
-    }
     this.opening.add(id);
+    this.threadReveal.set(id, wanted);
     try {
       const page = await listThreadReplies(this.token, chip.threadId);
       if (this.disposed || !this.chipById(id)) {
         return;
       }
+      const show = this.threadReveal.get(id) === true && !this.prefs.locks.includes(id);
       if (!page.ok) {
-        this.post({ type: 'banner', text: noticeWithReason(DISCORD_ERROR, page.detail) });
-        this.post({ type: 'threadIdle', id });
+        const notice = noticeWithReason(DISCORD_ERROR, page.detail);
+        if (show) {
+          this.post({ type: 'banner', text: notice });
+          this.post({ type: 'threadIdle', id });
+        } else {
+          this.post({ type: 'threadIdle', id, notice });
+        }
         return;
       }
       const replies = page.page.replies.map((reply) => this.paintReply(reply));
@@ -3025,9 +3127,11 @@ class BetaSession implements vscode.Disposable {
         replies,
         hasMore: page.page.hasMore,
         mode: 'replace',
+        reveal: show,
       });
     } finally {
       this.opening.delete(id);
+      this.threadReveal.delete(id);
     }
   }
 
@@ -3832,6 +3936,122 @@ class BetaSession implements vscode.Disposable {
       ok: false,
       notice: noticeWithReason(reverted.ok ? PUBLISH_DISCORD : PUBLISH_SPLIT, patched.detail),
     });
+  }
+
+  private async setDuplicate(messageId: string, value: boolean): Promise<void> {
+    const chip = this.chipById(messageId);
+    if (
+      !this.canWriteTask() ||
+      !this.token ||
+      !this.channelId ||
+      !chip ||
+      chip.release ||
+      (chip.tone !== 'error' && chip.tone !== 'idea')
+    ) {
+      this.post({ type: 'duplicateResult', id: messageId, ok: false, notice: DUPLICATE_FAILED });
+      return;
+    }
+    if (value) {
+      await this.markDuplicateNote(messageId, chip);
+      return;
+    }
+    await this.clearDuplicateNote(messageId, chip);
+  }
+
+  private async markDuplicateNote(messageId: string, chip: Chip): Promise<void> {
+    if (chip.threadId) {
+      const scanned = await scanThreadDuplicate(this.token, chip.threadId);
+      if (this.disposed) {
+        return;
+      }
+      if (!scanned.ok) {
+        this.post({
+          type: 'duplicateResult',
+          id: messageId,
+          ok: false,
+          notice: noticeWithReason(DUPLICATE_FAILED, scanned.detail),
+        });
+        return;
+      }
+      if (scanned.ids.length > 0) {
+        this.markDuplicate(messageId, true);
+        this.post({ type: 'duplicateResult', id: messageId, ok: true, value: true });
+        return;
+      }
+    }
+    const before = this.deliveryNotice;
+    const wrote = await this.postIntoThread(messageId, DUPLICATE_NOTE);
+    const detail = this.deliveryNotice;
+    this.deliveryNotice = before;
+    if (this.disposed) {
+      return;
+    }
+    if (!wrote) {
+      const reason = detail.startsWith(before) ? detail.slice(before.length).replace(/^;\s*/, '') : detail;
+      this.post({
+        type: 'duplicateResult',
+        id: messageId,
+        ok: false,
+        notice: noticeWithReason(DUPLICATE_FAILED, reason),
+      });
+      return;
+    }
+    this.markDuplicate(messageId, true);
+    this.post({ type: 'duplicateResult', id: messageId, ok: true, value: true });
+  }
+
+  private async clearDuplicateNote(messageId: string, chip: Chip): Promise<void> {
+    if (!chip.threadId) {
+      this.markDuplicate(messageId, false);
+      this.post({ type: 'duplicateResult', id: messageId, ok: true, value: false });
+      return;
+    }
+    const scanned = await scanThreadDuplicate(this.token, chip.threadId);
+    if (this.disposed) {
+      return;
+    }
+    if (!scanned.ok) {
+      this.post({
+        type: 'duplicateResult',
+        id: messageId,
+        ok: false,
+        notice: noticeWithReason(DUPLICATE_FAILED, scanned.detail),
+      });
+      return;
+    }
+    for (const noteId of scanned.ids) {
+      const dropped = await deleteThreadNote(this.token, this.channelId, chip.threadId, noteId, this.hooks[this.channelId]);
+      if (this.disposed) {
+        return;
+      }
+      if (!dropped.ok) {
+        this.post({
+          type: 'duplicateResult',
+          id: messageId,
+          ok: false,
+          notice: noticeWithReason(DUPLICATE_FAILED, dropped.detail),
+        });
+        return;
+      }
+      if (dropped.hook) {
+        await this.rememberHook(this.channelId, dropped.hook);
+      }
+    }
+    if (scanned.hiddenOnly) {
+      chip.replyCount = 0;
+    }
+    this.markDuplicate(messageId, false);
+    this.post({ type: 'duplicateResult', id: messageId, ok: true, value: false });
+  }
+
+  private markDuplicate(messageId: string, value: boolean): void {
+    const lists = [this.chips, this.searchSnap.bags, this.searchSnap.fixes];
+    for (const list of lists) {
+      const chip = list?.find((item) => item.id === messageId);
+      if (chip && !chip.release && (chip.tone === 'error' || chip.tone === 'idea')) {
+        chip.duplicate = value;
+      }
+    }
   }
 
   private async setFlag(
@@ -5072,6 +5292,11 @@ class BetaSession implements vscode.Disposable {
       this.postFix(this.fixChips, 'replace', this.fixHasMore);
       return;
     }
+    if (this.sortOldestFixes) {
+      this.fixChips.unshift(painted);
+      this.postFix([painted], 'prepend', this.fixHasMore);
+      return;
+    }
     this.fixChips.push(painted);
     this.postFix([painted], 'append', this.fixHasMore);
   }
@@ -5082,7 +5307,7 @@ class BetaSession implements vscode.Disposable {
     const index = this.chips.findIndex((item) => item.id === chip.id);
     if (index >= 0) {
       this.chips[index] = chip;
-    } else if (this.sortOldest) {
+    } else if (this.sortOldestBags) {
       this.chips.unshift(chip);
     } else {
       this.chips.push(chip);
@@ -5173,9 +5398,11 @@ class BetaSession implements vscode.Disposable {
       fonts: fontsOf(this.prefs),
       bagsPageSize: this.prefs.bagsPageSize,
       fixesPageSize: this.prefs.fixesPageSize,
+      bagsShowThread: this.prefs.bagsShowThread,
       locks: [...this.prefs.locks],
       loadedThreadIds: [...this.threads.keys()],
-      sortOldest: this.sortOldest,
+      sortOldestBags: this.sortOldestBags,
+      sortOldestFixes: this.sortOldestFixes,
       showErrors: this.showErrors,
       showIdeas: this.showIdeas,
       showMessages: this.showMessages,
@@ -5213,6 +5440,8 @@ class BetaSession implements vscode.Disposable {
         bagsPageSize: message.bagsPageSize,
         fixesPageSize: message.fixesPageSize,
       };
+    } else if (message.type === 'bagsShowThread' && this.shell) {
+      this.shell = { ...this.shell, bagsShowThread: message.value };
     } else if (message.type === 'locks' && this.shell) {
       this.shell = { ...this.shell, locks: message.locks };
     } else if (message.type === 'chips') {
@@ -5541,6 +5770,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
   </div>
   <div id="bf-task-menu" class="bf-menu bf-task-menu" hidden role="menu">
     <button id="bf-task-menu-create" class="bf-row" type="button" role="menuitem" hidden>Создать задачу</button>
+    <button id="bf-task-menu-duplicate" class="bf-row" type="button" role="menuitem" hidden>Отметить как дубликат</button>
     <button id="bf-task-menu-link" class="bf-row" type="button" role="menuitem">Ссылка задачи</button>
     <button id="bf-task-menu-edit" class="bf-row" type="button" role="menuitem" hidden>Редактировать</button>
     <button id="bf-task-menu-delete" class="bf-row" type="button" role="menuitem" hidden>Удалить</button>

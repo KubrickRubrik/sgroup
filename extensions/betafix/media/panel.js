@@ -144,6 +144,7 @@
   const fixMenuEdit = document.getElementById('bf-fix-menu-edit');
   const taskMenu = document.getElementById('bf-task-menu');
   const taskMenuCreate = document.getElementById('bf-task-menu-create');
+  const taskMenuDuplicate = document.getElementById('bf-task-menu-duplicate');
   const taskMenuLink = document.getElementById('bf-task-menu-link');
   const taskMenuEdit = document.getElementById('bf-task-menu-edit');
   const taskMenuDelete = document.getElementById('bf-task-menu-delete');
@@ -213,6 +214,9 @@
   /** Path from extensions/syn3/assets/code-s-slash-fill.svg — task chip avatar. */
   const CODE_SLASH =
     'M24 12L18.3431 17.6569L16.9289 16.2426L21.1716 12L16.9289 7.75736L18.3431 6.34315L24 12ZM2.82843 12L7.07107 16.2426L5.65685 17.6569L0 12L5.65685 6.34315L7.07107 7.75736L2.82843 12ZM9.78845 21H7.66009L14.2116 3H16.3399L9.78845 21Z';
+  /** Path from extensions/syn3/assets/flip-horizontal-fill.svg — duplicate mark. */
+  const FLIP_HORIZONTAL =
+    'M11 2V22H13V2H11ZM7 6V18H4V6H7ZM4 4C2.89543 4 2 4.89543 2 6V18C2 19.1046 2.89543 20 4 20H7C8.10457 20 9 19.1046 9 18V6C9 4.89543 8.10457 4 7 4H4ZM15 6C15 4.89543 15.8954 4 17 4H20C21.1046 4 22 4.89543 22 6V18C22 19.1046 21.1046 20 20 20H17C15.8954 20 15 19.1046 15 18V6Z';
   /** Path from extensions/syn3/assets/link.svg — copy task link. */
   const LINK =
     'M17.6567 14.8285L16.2425 13.4143L17.6567 12.0001C19.2188 10.438 19.2188 7.9053 17.6567 6.3432C16.0946 4.78111 13.5619 4.78111 11.9998 6.3432L10.5856 7.75742L9.17139 6.3432L10.5856 4.92899C12.9287 2.58584 16.7277 2.58584 19.0709 4.92899C21.414 7.27214 21.414 11.0712 19.0709 13.4143L17.6567 14.8285ZM14.8282 17.657L13.414 19.0712C11.0709 21.4143 7.27189 21.4143 4.92875 19.0712C2.5856 16.728 2.5856 12.929 4.92875 10.5859L6.34296 9.17163L7.75717 10.5859L6.34296 12.0001C4.78086 13.5622 4.78086 16.0949 6.34296 17.657C7.90506 19.219 10.4377 19.219 11.9998 17.657L13.414 16.2427L14.8282 17.657ZM14.8282 7.75742L16.2425 9.17163L9.17139 16.2427L7.75717 14.8285L14.8282 7.75742Z';
@@ -239,10 +243,13 @@
   };
   let bagsPageSize = 10;
   let fixesPageSize = 10;
+  let bagsShowThread = false;
   let pageLoadPanel = null;
   let pageLoadTitle = null;
   let pageLoadRange = null;
   let pageLoadValue = null;
+  let pageLoadThread = null;
+  let pageLoadThreadInput = null;
   let pageLoadFor = '';
   let bagsBody = 'boot';
   let showErrors = true;
@@ -259,7 +266,7 @@
   let draftIos = true;
   let draftWithoutTask = false;
   let draftWithoutFix = false;
-  let sortOldest = false;
+  const sortOldest = { bags: false, fixes: false };
   let admins = [];
   let projects = [];
   let canManageProjectIds = new Set();
@@ -281,10 +288,12 @@
   const userClosed = new Set();
   const locks = new Set();
   const loadedThreads = new Set();
+  const revealOnArrival = new Set();
   let talkBusy = false;
   let fixEditBusy = false;
   let fixEditId = '';
   let taskBusy = false;
+  const duplicateBusy = new Set();
   let taskTicket = 0;
   let taskParentId = '';
   let taskReplyId = '';
@@ -544,9 +553,14 @@
     return !platformVisible(platform);
   }
 
+  function sortNow() {
+    return page === 'fixes' ? sortOldest.fixes : sortOldest.bags;
+  }
+
   function paintSort() {
-    sortOrder.setAttribute('aria-pressed', sortOldest ? 'true' : 'false');
-    sortOrder.title = sortOldest ? 'Сначала свежие' : 'Сначала старые';
+    const oldest = sortNow();
+    sortOrder.setAttribute('aria-pressed', oldest ? 'true' : 'false');
+    sortOrder.title = oldest ? 'Сначала свежие' : 'Сначала старые';
     sortOrder.setAttribute('aria-label', sortOrder.title);
   }
 
@@ -1930,6 +1944,49 @@
     return row;
   }
 
+  function duplicateMark() {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'duplicate-mark';
+    button.setAttribute('aria-label', 'Это дублирующая задача');
+    const icon = svg('0 0 24 24', '18', '18');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', FLIP_HORIZONTAL);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    button.append(icon);
+    button.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      showNotice('Это дублирующая задача', 'info');
+    });
+    return button;
+  }
+
+  function paintDuplicateMark(article, on) {
+    const row = article.querySelector(':scope > .body > .chip-row');
+    if (!row) {
+      return;
+    }
+    const existing = row.querySelector(':scope > .duplicate-mark');
+    if (!on) {
+      if (existing) {
+        existing.remove();
+      }
+      return;
+    }
+    if (existing) {
+      return;
+    }
+    const pill = row.querySelector(':scope > .pill');
+    const mark = duplicateMark();
+    if (pill) {
+      pill.after(mark);
+      return;
+    }
+    row.prepend(mark);
+  }
+
   function reportElement(chip) {
     const article = document.createElement('article');
     article.className = 'report is-' + (chip.tone === 'idea' ? 'idea' : 'error');
@@ -1941,6 +1998,7 @@
       article.dataset.day = day;
     }
     article.hidden = reportHidden(article.dataset.tone, article.dataset.platform);
+    article.dataset.duplicate = chip.duplicate === true ? 'true' : 'false';
     article.dataset.profileId = String(chip.profileId || '').trim();
     article.dataset.profileName = String(chip.profileName || '').trim();
     article.dataset.profileAlias = String(chip.profileAlias || '').trim();
@@ -1997,6 +2055,9 @@
     const chipRow = document.createElement('div');
     chipRow.className = 'chip-row';
     chipRow.append(pill);
+    if (chip.duplicate === true) {
+      chipRow.append(duplicateMark());
+    }
     if (typeof chip.threadId === 'string' && chip.threadId.length > 0) {
       chipRow.append(lockButton(chip.id));
     }
@@ -2099,14 +2160,27 @@
     if (article.classList.contains('is-locked')) {
       return;
     }
-    if (article.classList.contains('is-open') || opening.has(id)) {
+    if (article.classList.contains('is-open')) {
       userClosed.add(id);
+      revealOnArrival.delete(id);
       closeThread(article);
       return;
     }
+    if (opening.has(id)) {
+      userClosed.delete(id);
+      revealOnArrival.add(id);
+      syncCollapse();
+      return;
+    }
     userClosed.delete(id);
+    revealOnArrival.add(id);
     opening.add(id);
-    vscode.postMessage({ type: 'openThread', id: id });
+    vscode.postMessage({ type: 'openThread', id: id, reveal: true });
+  }
+
+  function threadWantsOpen(article) {
+    const id = article.dataset.id || '';
+    return article.classList.contains('is-open') || revealOnArrival.has(id);
   }
 
   function threadArticles() {
@@ -2134,6 +2208,36 @@
       }
       userClosed.delete(id);
       toggleThread(article, id);
+    });
+  }
+
+  function bagsArticle(id) {
+    return chips.querySelector(
+      ':scope > .report[data-id="' + cssEscape(id) + '"], :scope > .talk[data-id="' + cssEscape(id) + '"]',
+    );
+  }
+
+  function loadArrivingThreads(ids) {
+    ids.forEach((id) => {
+      if (typeof id !== 'string' || !id) {
+        return;
+      }
+      const article = bagsArticle(id);
+      if (!article || !article.querySelector('.chevron')) {
+        return;
+      }
+      if (article.classList.contains('is-open') || opening.has(id)) {
+        return;
+      }
+      const reveal = bagsShowThread && !article.classList.contains('is-locked') && !userClosed.has(id);
+      if (!reveal && loadedThreads.has(id)) {
+        return;
+      }
+      if (reveal) {
+        revealOnArrival.add(id);
+      }
+      opening.add(id);
+      vscode.postMessage({ type: 'openThread', id: id, reveal: reveal });
     });
   }
 
@@ -2206,7 +2310,16 @@
   }
 
   function replyShown(reply) {
+    if (isBetaDuplicate(reply.text)) {
+      return false;
+    }
     return showMessages || isBetaFix(reply.text) || isBetaTask(reply.text);
+  }
+
+  function isBetaDuplicate(text) {
+    return String(text || '')
+      .split('\n')
+      .some((line) => line.trim() === 'beta_duplicate');
   }
 
   function isBetaFix(text) {
@@ -2471,6 +2584,13 @@
     taskReplyId = replyId || '';
     if (taskMenuCreate) {
       taskMenuCreate.hidden = mode !== 'pill';
+    }
+    if (taskMenuDuplicate) {
+      const report = anchor instanceof Element ? anchor.closest('.report') : null;
+      const on = report instanceof HTMLElement && report.dataset.duplicate === 'true';
+      taskMenuDuplicate.hidden = mode !== 'pill';
+      taskMenuDuplicate.textContent = on ? 'Снять дубликат' : 'Отметить как дубликат';
+      taskMenuDuplicate.dataset.value = on ? 'false' : 'true';
     }
     if (taskMenuLink) {
       taskMenuLink.hidden = mode !== 'pill';
@@ -5171,6 +5291,7 @@
           profileId: typeof chip.profileId === 'string' ? chip.profileId : '',
           profileUrl: typeof chip.profileUrl === 'string' ? chip.profileUrl : '',
           profileAlias: typeof chip.profileAlias === 'string' ? chip.profileAlias : '',
+          duplicate: chip.duplicate === true,
           name: typeof chip.name === 'string' ? chip.name : '',
           avatar: typeof chip.avatar === 'string' ? chip.avatar : '',
           text: typeof chip.text === 'string' ? chip.text : '',
@@ -5289,8 +5410,9 @@
     hasMore = message.hasMore === true;
     loading = false;
     const incoming = takeChips(message.chips);
+    let arrived = [];
     if (message.mode === 'prepend' || message.mode === 'append' || message.mode === 'arrive') {
-      const atStart = message.mode === 'prepend' || (message.mode === 'arrive' && sortOldest);
+      const atStart = message.mode === 'prepend' || (message.mode === 'arrive' && sortOldest.bags);
       const follow = !atStart && (message.mode === 'arrive' || followingLive(list, chips));
       const paintIncoming = () => {
         clearSkeletons();
@@ -5298,11 +5420,14 @@
           Array.from(chips.querySelectorAll(CHANNEL_ITEM)).map((node) => node.dataset.id),
         );
         const fragment = document.createDocumentFragment();
+        const added = [];
         incoming.forEach((chip) => {
           if (!seen.has(chip.id)) {
             fragment.appendChild(channelItem(chip));
+            added.push(chip.id);
           }
         });
+        arrived = added;
         if (atStart) {
           const anchor = chips.querySelector(CHANNEL_ITEM);
           if (anchor) {
@@ -5340,9 +5465,11 @@
     } else {
       anchored = false;
       opening.clear();
+      revealOnArrival.clear();
       olderReplies.clear();
       userClosed.clear();
       chips.replaceChildren();
+      arrived = incoming.map((chip) => chip.id);
       const fragment = document.createDocumentFragment();
       incoming.forEach((chip) => fragment.appendChild(channelItem(chip)));
       chips.append(fragment);
@@ -5361,7 +5488,7 @@
     hideStage();
     paintChrome();
     updateBar();
-    openAnswered();
+    loadArrivingThreads(arrived);
     syncCollapse();
     pruneTargets();
     if (pendingFlash) {
@@ -5376,10 +5503,22 @@
     opening.delete(message.id);
     olderReplies.delete(message.id);
     const article = channelNode(message.id);
+    const asked =
+      revealOnArrival.has(message.id) ||
+      message.reveal === true ||
+      message.force === true ||
+      message.mode === 'prepend';
+    revealOnArrival.delete(message.id);
     if (!article || article.classList.contains('is-locked')) {
+      syncCollapse();
       return;
     }
     if (!message.force && userClosed.has(message.id)) {
+      syncCollapse();
+      return;
+    }
+    if (!asked) {
+      syncCollapse();
       return;
     }
     userClosed.delete(message.id);
@@ -5492,9 +5631,7 @@
 
   function syncCollapse() {
     const articles = threadArticles();
-    const anyOpen = articles.some(
-      (article) => article.classList.contains('is-open') || opening.has(article.dataset.id || ''),
-    );
+    const anyOpen = articles.some((article) => threadWantsOpen(article));
     collapseButton.classList.toggle('is-expanded', !anyOpen);
     collapseButton.title = anyOpen ? 'Свернуть все группы' : 'Развернуть загруженные группы';
     collapseButton.setAttribute('aria-label', collapseButton.title);
@@ -6363,7 +6500,8 @@
         }
       });
     }
-    sortOldest = message.sortOldest === true;
+    sortOldest.bags = message.sortOldestBags === true;
+    sortOldest.fixes = message.sortOldestFixes === true;
     const nextErrors = message.showErrors !== false;
     const nextIdeas = message.showIdeas !== false;
     const nextMessages = message.showMessages !== false;
@@ -6405,6 +6543,8 @@
     }
     applyFonts(message.fonts);
     applyPageSizes(message);
+    bagsShowThread = message.bagsShowThread === true;
+    paintBagsShowThread();
     renderProfiles();
     renderProjects();
     applyLocks();
@@ -7068,8 +7208,24 @@
     const note = document.createElement('p');
     note.className = 'bf-page-load-note';
     note.textContent = 'Сколько сообщений запрашивать за один раз. Возьмётся при обновлении и подгрузке.';
+    const threadRow = document.createElement('label');
+    threadRow.className = 'bf-page-load-check';
+    const threadInput = document.createElement('input');
+    threadInput.id = 'page-load-thread';
+    threadInput.type = 'checkbox';
+    const threadText = document.createElement('span');
+    threadText.textContent = 'Отображать тред при загрузке сообщений';
+    threadRow.append(threadInput, threadText);
     row.append(range, value);
-    panel.append(title, label, row, note);
+    panel.append(title, label, row, note, threadRow);
+    threadInput.addEventListener('change', () => {
+      const next = threadInput.checked;
+      if (next === bagsShowThread) {
+        return;
+      }
+      bagsShowThread = next;
+      vscode.postMessage({ type: 'setBagsShowThread', value: next });
+    });
     range.addEventListener('input', () => {
       const next = clampPageLoad(range.value);
       value.textContent = String(next);
@@ -7086,6 +7242,17 @@
     pageLoadTitle = title;
     pageLoadRange = range;
     pageLoadValue = value;
+    pageLoadThread = threadRow;
+    pageLoadThreadInput = threadInput;
+  }
+
+  function paintBagsShowThread() {
+    if (pageLoadThread) {
+      pageLoadThread.hidden = pageLoadFor !== 'bags';
+    }
+    if (pageLoadThreadInput) {
+      pageLoadThreadInput.checked = bagsShowThread;
+    }
   }
 
   function openPageLoad(which, anchor) {
@@ -7095,6 +7262,7 @@
     const count = pageLoadCount(which);
     pageLoadRange.value = String(count);
     pageLoadValue.textContent = String(count);
+    paintBagsShowThread();
     placeNear(pageLoadPanel, anchor, 8, 48);
   }
 
@@ -7199,9 +7367,10 @@
     if (searchNow().ran) {
       return;
     }
-    sortOldest = !sortOldest;
+    const which = page === 'fixes' ? 'fixes' : 'bags';
+    sortOldest[which] = !sortOldest[which];
     paintSort();
-    vscode.postMessage({ type: 'toggleSort' });
+    vscode.postMessage({ type: 'toggleSort', page: which });
   });
 
   searchOpen?.addEventListener('click', () => {
@@ -7247,14 +7416,13 @@
 
   collapseButton.addEventListener('click', () => {
     const articles = threadArticles();
-    const anyOpen = articles.some(
-      (article) => article.classList.contains('is-open') || opening.has(article.dataset.id || ''),
-    );
+    const anyOpen = articles.some((article) => threadWantsOpen(article));
     if (anyOpen) {
       articles.forEach((article) => {
         const id = article.dataset.id;
-        if (id && (article.classList.contains('is-open') || opening.has(id))) {
+        if (id && threadWantsOpen(article)) {
           userClosed.add(id);
+          revealOnArrival.delete(id);
           closeThread(article);
         }
       });
@@ -7263,12 +7431,23 @@
     }
     articles.forEach((article) => {
       const id = article.dataset.id;
-      if (id && loadedThreads.has(id) && !article.classList.contains('is-open') && !opening.has(id)) {
-        userClosed.delete(id);
-        opening.add(id);
-        vscode.postMessage({ type: 'openThread', id: id });
+      if (!id || article.classList.contains('is-open')) {
+        return;
       }
+      if (opening.has(id)) {
+        userClosed.delete(id);
+        revealOnArrival.add(id);
+        return;
+      }
+      if (!loadedThreads.has(id)) {
+        return;
+      }
+      userClosed.delete(id);
+      revealOnArrival.add(id);
+      opening.add(id);
+      vscode.postMessage({ type: 'openThread', id: id, reveal: true });
     });
+    syncCollapse();
   });
 
   explorerButton.addEventListener('click', () => {
@@ -7391,6 +7570,18 @@
       return;
     }
     vscode.postMessage({ type: 'openJiraCreate', parentId: parentId });
+  });
+  taskMenuDuplicate?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const parentId = taskParentId;
+    const value = taskMenuDuplicate.dataset.value === 'true';
+    closeTaskMenu();
+    if (!parentId || duplicateBusy.has(parentId)) {
+      return;
+    }
+    duplicateBusy.add(parentId);
+    vscode.postMessage({ type: 'setDuplicate', id: parentId, value: value });
   });
   taskMenuLink?.addEventListener('click', (event) => {
     event.preventDefault();
@@ -7949,24 +8140,25 @@
     }
     const incoming = takeChips(message.chips);
     const notice = typeof message.notice === 'string' ? message.notice : '';
-    if (message.mode !== 'append') {
+    const incremental = message.mode === 'append' || message.mode === 'prepend';
+    if (!incremental) {
       releaseById.clear();
       closeFixMenu();
       if (!fixEditBusy) {
         closeFixEdit();
       }
     }
-    if (message.mode !== 'append' && incoming.length === 0 && notice) {
+    if (!incremental && incoming.length === 0 && notice) {
       fixesChips.replaceChildren();
       showFixNotice(notice);
       updateFixesBar();
       return;
     }
-    if (message.mode !== 'append' || incoming.length > 0) {
+    if (!incremental || incoming.length > 0) {
       showFixNotice('');
     }
-    const follow = message.mode !== 'append' || followingLive(fixesList, fixesChips);
-    if (message.mode === 'append') {
+    const follow = message.mode === 'prepend' ? false : message.mode !== 'append' || followingLive(fixesList, fixesChips);
+    if (incremental) {
       const seen = new Set(
         Array.from(fixesChips.querySelectorAll(CHANNEL_ITEM)).map((node) => node.dataset.id),
       );
@@ -7976,7 +8168,16 @@
           fragment.appendChild(channelItem(chip));
         }
       });
-      fixesChips.append(fragment);
+      if (message.mode === 'prepend') {
+        const anchor = fixesChips.querySelector(CHANNEL_ITEM);
+        if (anchor) {
+          fixesChips.insertBefore(fragment, anchor);
+        } else {
+          fixesChips.append(fragment);
+        }
+      } else {
+        fixesChips.append(fragment);
+      }
     } else {
       fixesChips.replaceChildren();
       const fragment = document.createDocumentFragment();
@@ -8063,6 +8264,11 @@
       applyPageSizes(message);
       return;
     }
+    if (message.type === 'bagsShowThread') {
+      bagsShowThread = message.value === true;
+      paintBagsShowThread();
+      return;
+    }
     if (message.type === 'locks') {
       locks.clear();
       if (Array.isArray(message.locks)) {
@@ -8073,10 +8279,23 @@
         });
       }
       applyLocks();
-      chips.querySelectorAll(':scope > .report.is-locked.is-open').forEach((article) => {
-        closeThread(article);
+      chips.querySelectorAll(':scope > .report.is-locked').forEach((article) => {
+        if (!article.querySelector('.chevron')) {
+          return;
+        }
+        const id = article.dataset.id;
+        if (!id) {
+          return;
+        }
+        revealOnArrival.delete(id);
+        if (article.classList.contains('is-open')) {
+          closeThread(article);
+        }
+        if (opening.has(id) || !loadedThreads.has(id)) {
+          opening.add(id);
+          vscode.postMessage({ type: 'openThread', id: id, reveal: false });
+        }
       });
-      openAnswered();
       syncCollapse();
       return;
     }
@@ -8138,6 +8357,21 @@
             : 'Не удалось скопировать ID Report',
         message.ok === true ? 'info' : 'error',
       );
+      return;
+    }
+    if (message.type === 'duplicateResult' && typeof message.id === 'string') {
+      duplicateBusy.delete(message.id);
+      const article = chips
+        ? chips.querySelector(':scope > .report[data-id="' + cssEscape(message.id) + '"]')
+        : null;
+      if (message.ok === true && article) {
+        const on = message.value === true;
+        article.dataset.duplicate = on ? 'true' : 'false';
+        paintDuplicateMark(article, on);
+      }
+      if (typeof message.notice === 'string' && message.notice) {
+        showNotice(message.notice, 'error');
+      }
       return;
     }
     if (message.type === 'flagResult' && typeof message.id === 'string') {
@@ -8269,8 +8503,14 @@
       return;
     }
     if (message.type === 'threadIdle' && typeof message.id === 'string') {
+      const asked = revealOnArrival.has(message.id);
+      revealOnArrival.delete(message.id);
       opening.delete(message.id);
       olderReplies.delete(message.id);
+      if (asked && typeof message.notice === 'string' && message.notice) {
+        showBanner(message.notice);
+      }
+      syncCollapse();
       const article = channelNode(message.id);
       const more = article ? article.querySelector('.replies > .node.is-load') : null;
       if (more) {
