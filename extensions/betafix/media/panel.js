@@ -53,6 +53,13 @@
   const filterWithoutFix = document.getElementById('filter-without-fix');
   const filterApply = document.getElementById('filter-apply');
   const sortOrder = document.getElementById('sort-order');
+  const searchOpen = document.getElementById('search-open');
+  const searchBox = document.getElementById('search-box');
+  const searchInput = document.getElementById('search-input');
+  const searchChips = document.getElementById('search-chips');
+  const searchError = document.getElementById('search-error');
+  const searchIdea = document.getElementById('search-idea');
+  const searchClose = document.getElementById('search-close');
   const fontGrow = document.getElementById('font-grow');
   const fontShrink = document.getElementById('font-shrink');
   const profileDrop = document.getElementById('profile-drop');
@@ -158,6 +165,7 @@
   const jiraCreateBar = document.getElementById('bf-jira-create-bar');
   const jiraCreateThumb = document.getElementById('bf-jira-create-thumb');
   const jiraClose = document.getElementById('bf-jira-close');
+  const jiraCreateTitle = document.getElementById('bf-jira-create-title');
   const jiraEpicLink = document.getElementById('bf-jira-epic');
   const jiraEpicEmpty = document.getElementById('bf-jira-epic-empty');
   const jiraPicked = document.getElementById('bf-jira-picked');
@@ -169,10 +177,17 @@
   const jiraHitsBar = document.getElementById('bf-jira-hits-bar');
   const jiraHitsThumb = document.getElementById('bf-jira-hits-thumb');
   const jiraTitle = document.getElementById('bf-jira-title');
+  const jiraForm = document.getElementById('bf-jira-form');
+  const jiraFormBar = document.getElementById('bf-jira-form-bar');
+  const jiraFormThumb = document.getElementById('bf-jira-form-thumb');
   const jiraBody = document.getElementById('bf-jira-body');
+  const jiraBodyLabel = document.getElementById('bf-jira-body-label');
   const jiraBodyBar = document.getElementById('bf-jira-body-bar');
   const jiraBodyThumb = document.getElementById('bf-jira-body-thumb');
   const jiraFiles = document.getElementById('bf-jira-files');
+  const jiraOffersBlock = document.getElementById('bf-jira-offers');
+  const jiraOfferFiles = document.getElementById('bf-jira-offer-files');
+  const jiraLoad = document.getElementById('bf-jira-load');
   const jiraSave = document.getElementById('bf-jira-save');
   const jiraTypeBug = document.getElementById('bf-jira-type-bug');
   const jiraTypeIdea = document.getElementById('bf-jira-type-idea');
@@ -193,12 +208,14 @@
     'M11.6734 7.2221C10.7974 7.2221 9.44138 6.2261 8.01338 6.2621C6.12938 6.2861 4.40138 7.35409 3.42938 9.04609C1.47338 12.4421 2.92538 17.4581 4.83338 20.2181C5.76938 21.5621 6.87338 23.0741 8.33738 23.0261C9.74138 22.9661 10.2694 22.1141 11.9734 22.1141C13.6654 22.1141 14.1454 23.0261 15.6334 22.9901C17.1454 22.9661 18.1054 21.6221 19.0294 20.2661C20.0974 18.7061 20.5414 17.1941 20.5654 17.1101C20.5294 17.0981 17.6254 15.9821 17.5894 12.6221C17.5654 9.81409 19.8814 8.4701 19.9894 8.4101C18.6694 6.4781 16.6414 6.2621 15.9334 6.2141C14.0854 6.0701 12.5374 7.2221 11.6734 7.2221ZM14.7934 4.3901C15.5734 3.4541 16.0894 2.1461 15.9454 0.850098C14.8294 0.898098 13.4854 1.5941 12.6814 2.5301C11.9614 3.3581 11.3374 4.6901 11.5054 5.9621C12.7414 6.0581 14.0134 5.3261 14.7934 4.3901Z';
   mountOsFilter(filterAndroid, 'android');
   mountOsFilter(filterIos, 'ios');
+  searchGlyph(searchError, VAR_FILL, true);
+  searchGlyph(searchIdea, BOLT, false);
   /** Path from extensions/syn3/assets/code-s-slash-fill.svg — task chip avatar. */
   const CODE_SLASH =
     'M24 12L18.3431 17.6569L16.9289 16.2426L21.1716 12L16.9289 7.75736L18.3431 6.34315L24 12ZM2.82843 12L7.07107 16.2426L5.65685 17.6569L0 12L5.65685 6.34315L7.07107 7.75736L2.82843 12ZM9.78845 21H7.66009L14.2116 3H16.3399L9.78845 21Z';
-  /** Path from extensions/syn3/assets/checkbox-multiple-blank-line.svg — copy task link. */
-  const COPY_LINK =
-    'M6.99979 7V3C6.99979 2.44772 7.4475 2 7.99979 2H20.9998C21.5521 2 21.9998 2.44772 21.9998 3V16C21.9998 16.5523 21.5521 17 20.9998 17H17V20.9925C17 21.5489 16.551 22 15.9925 22H3.00728C2.45086 22 2 21.5511 2 20.9925L2.00276 8.00748C2.00288 7.45107 2.4518 7 3.01025 7H6.99979ZM8.99979 7H15.9927C16.549 7 17 7.44892 17 8.00748V15H19.9998V4H8.99979V7ZM4.00255 9L4.00021 20H15V9H4.00255Z';
+  /** Path from extensions/syn3/assets/link.svg — copy task link. */
+  const LINK =
+    'M17.6567 14.8285L16.2425 13.4143L17.6567 12.0001C19.2188 10.438 19.2188 7.9053 17.6567 6.3432C16.0946 4.78111 13.5619 4.78111 11.9998 6.3432L10.5856 7.75742L9.17139 6.3432L10.5856 4.92899C12.9287 2.58584 16.7277 2.58584 19.0709 4.92899C21.414 7.27214 21.414 11.0712 19.0709 13.4143L17.6567 14.8285ZM14.8282 17.657L13.414 19.0712C11.0709 21.4143 7.27189 21.4143 4.92875 19.0712C2.5856 16.728 2.5856 12.929 4.92875 10.5859L6.34296 9.17163L7.75717 10.5859L6.34296 12.0001C4.78086 13.5622 4.78086 16.0949 6.34296 17.657C7.90506 19.219 10.4377 19.219 11.9998 17.657L13.414 16.2427L14.8282 17.657ZM14.8282 7.75742L16.2425 9.17163L9.17139 16.2427L7.75717 14.8285L14.8282 7.75742Z';
   /** Path from extensions/syn3/assets/like-fill.svg — thanks flag. */
   const LIKE_FILL =
     'M2 8.99997H5V21H2C1.44772 21 1 20.5523 1 20V9.99997C1 9.44769 1.44772 8.99997 2 8.99997ZM7.29289 7.70708L13.6934 1.30661C13.8693 1.13066 14.1479 1.11087 14.3469 1.26016L15.1995 1.8996C15.6842 2.26312 15.9026 2.88253 15.7531 3.46966L14.5998 7.99997H21C22.1046 7.99997 23 8.8954 23 9.99997V12.1043C23 12.3656 22.9488 12.6243 22.8494 12.8658L19.755 20.3807C19.6007 20.7554 19.2355 21 18.8303 21H8C7.44772 21 7 20.5523 7 20V8.41419C7 8.14897 7.10536 7.89462 7.29289 7.70708Z';
@@ -216,6 +233,10 @@
   let anchored = false;
   let sessionOn = false;
   let page = 'bags';
+  const search = {
+    bags: { open: false, ran: false, pending: false, query: '', errors: true, ideas: true },
+    fixes: { open: false, ran: false, pending: false, query: '' },
+  };
   let bagsPageSize = 10;
   let fixesPageSize = 10;
   let pageLoadPanel = null;
@@ -278,6 +299,18 @@
   let jiraSearchTicket = 0;
   let jiraSearchTimer = 0;
   let jiraType = 'Bug';
+  let jiraMode = 'create';
+  let jiraLoading = false;
+  let jiraHistory = [];
+  let jiraHistoryAt = -1;
+  let jiraHistoryLock = false;
+  let jiraUndoGuard = false;
+  let jiraLineGuard = false;
+  let jiraComposeOpen = false;
+  let jiraReplyId = '';
+  let jiraIssueUrl = '';
+  let jiraIssueKey = '';
+  let jiraOriginIds = [];
   let jiraDrag = null;
   let jiraMedia = [];
   let jiraRow = [];
@@ -317,6 +350,9 @@
     'M1.94607 9.31531C1.42353 9.14113 1.4194 8.8601 1.95682 8.68096L21.043 2.31889C21.5715 2.14273 21.8746 2.43854 21.7265 2.95682L16.2733 22.0431C16.1223 22.5715 15.8177 22.5899 15.5944 22.0875L11.9999 13.9999L17.9999 5.99993L9.99992 11.9999L1.94607 9.31531Z';
   const LOADER_ICON =
     'M12 2C12.5523 2 13 2.44772 13 3V6C13 6.55228 12.5523 7 12 7C11.4477 7 11 6.55228 11 6V3C11 2.44772 11.4477 2 12 2ZM12 17C12.5523 17 13 17.4477 13 18V21C13 21.5523 12.5523 22 12 22C11.4477 22 11 21.5523 11 21V18C11 17.4477 11.4477 17 12 17ZM22 12C22 12.5523 21.5523 13 21 13H18C17.4477 13 17 12.5523 17 12C17 11.4477 17.4477 11 18 11H21C21.5523 11 22 11.4477 22 12ZM7 12C7 12.5523 6.55228 13 6 13H3C2.44772 13 2 12.5523 2 12C2 11.4477 2.44772 11 3 11H6C6.55228 11 7 11.4477 7 12ZM19.0711 19.0711C18.6805 19.4616 18.0474 19.4616 17.6569 19.0711L15.5355 16.9497C15.145 16.5592 15.145 15.9261 15.5355 15.5355C15.9261 15.145 16.5592 15.145 16.9497 15.5355L19.0711 17.6569C19.4616 18.0474 19.4616 18.6805 19.0711 19.0711ZM8.46447 8.46447C8.07394 8.85499 7.44078 8.85499 7.05025 8.46447L4.92893 6.34315C4.53841 5.95262 4.53841 5.31946 4.92893 4.92893C5.31946 4.53841 5.95262 4.53841 6.34315 4.92893L8.46447 7.05025C8.85499 7.44078 8.85499 8.07394 8.46447 8.46447ZM4.92893 19.0711C4.53841 18.6805 4.53841 18.0474 4.92893 17.6569L7.05025 15.5355C7.44078 15.145 8.07394 15.145 8.46447 15.5355C8.85499 15.9261 8.85499 16.5592 8.46447 16.9497L6.34315 19.0711C5.95262 19.4616 5.31946 19.4616 4.92893 19.0711ZM15.5355 8.46447C15.145 8.07394 15.145 7.44078 15.5355 7.05025L17.6569 4.92893C18.0474 4.53841 18.6805 4.53841 19.0711 4.92893C19.4616 5.31946 19.4616 5.95262 19.0711 6.34315L16.9497 8.46447C16.5592 8.85499 15.9261 8.85499 15.5355 8.46447Z';
+  /** Path from assets/sparkling-2-fill.svg — spark beside a text field. */
+  const SPARKLE_FILL_ICON =
+    'M17.0007 1.20825L18.3195 3.68108L20.7923 4.99992L18.3195 6.31876L17.0007 8.79159L15.6818 6.31876L13.209 4.99992L15.6818 3.68108L17.0007 1.20825ZM8.00065 4.33325L10.6673 9.33325L15.6673 11.9999L10.6673 14.6666L8.00065 19.6666L5.33398 14.6666L0.333984 11.9999L5.33398 9.33325L8.00065 4.33325ZM19.6673 16.3333L18.0007 13.2083L16.334 16.3333L13.209 17.9999L16.334 19.6666L18.0007 22.7916L19.6673 19.6666L22.7923 17.9999L19.6673 16.3333Z';
   const KIND = {
     error: { one: 'ошибку', item: 'ошибка' },
     idea: { one: 'предложение', item: 'предложение' },
@@ -514,7 +550,225 @@
     sortOrder.setAttribute('aria-label', sortOrder.title);
   }
 
+  function searchNow() {
+    return page === 'fixes' ? search.fixes : search.bags;
+  }
+
+  function paintSearchChrome() {
+    const state = searchNow();
+    const open = sessionOn && state.open;
+    if (searchBox) {
+      searchBox.hidden = !open;
+    }
+    if (searchOpen) {
+      searchOpen.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    if (searchChips) {
+      searchChips.hidden = page === 'fixes';
+    }
+    if (searchInput && document.activeElement !== searchInput) {
+      searchInput.value = state.query;
+    }
+    if (searchError) {
+      searchError.setAttribute('aria-pressed', search.bags.errors ? 'true' : 'false');
+    }
+    if (searchIdea) {
+      searchIdea.setAttribute('aria-pressed', search.bags.ideas ? 'true' : 'false');
+    }
+    if (!open) {
+      return;
+    }
+    filterAndroid.hidden = true;
+    filterIos.hidden = true;
+    filterErrors.hidden = true;
+    filterIdeas.hidden = true;
+    filterMessages.hidden = true;
+    filterWithoutTask.hidden = true;
+    filterWithoutFix.hidden = true;
+    filterApply.hidden = true;
+  }
+
+  function searchGlyph(target, d, evenodd) {
+    if (!target) {
+      return;
+    }
+    const icon = svg('0 0 24 24', '10', '10');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    path.setAttribute('fill', 'currentColor');
+    if (evenodd) {
+      path.setAttribute('fill-rule', 'evenodd');
+      path.setAttribute('clip-rule', 'evenodd');
+    }
+    icon.append(path);
+    target.replaceChildren(icon);
+  }
+
+  function revealSearchHits(box) {
+    if (!box) {
+      return;
+    }
+    box.querySelectorAll(':scope > .report, :scope > .node, :scope > .talk').forEach((node) => {
+      if (!node.classList.contains('is-skel')) {
+        node.hidden = false;
+      }
+    });
+  }
+
+  function showSearchSkeleton(which) {
+    if (which === 'fixes') {
+      showFixNotice('');
+      if (!fixesChips) {
+        return;
+      }
+      fixesChips.replaceChildren();
+      const fragment = document.createDocumentFragment();
+      [
+        ['a', 0],
+        ['b', 90],
+        ['c', 180],
+      ].forEach(([variant, delay]) => fragment.append(skeletonReport(variant, delay)));
+      fixesChips.append(fragment);
+      updateFixesBar();
+      return;
+    }
+    hasMore = false;
+    showSkeletonList();
+  }
+
+  function runSearch() {
+    const which = page === 'fixes' ? 'fixes' : 'bags';
+    const state = search[which];
+    if (!state.open || !searchInput) {
+      return;
+    }
+    state.query = searchInput.value;
+    const query = state.query.trim();
+    if (!query) {
+      return;
+    }
+    if (which === 'bags' && !state.errors && !state.ideas) {
+      return;
+    }
+    state.pending = true;
+    hasMore = false;
+    showSearchSkeleton(which);
+    vscode.postMessage({
+      type: 'searchChannel',
+      page: which,
+      query: query,
+      errors: which === 'bags' ? state.errors : true,
+      ideas: which === 'bags' ? state.ideas : true,
+    });
+  }
+
+  function closeSearchUi() {
+    const which = page === 'fixes' ? 'fixes' : 'bags';
+    const state = search[which];
+    const ran = state.ran || state.pending;
+    state.open = false;
+    state.ran = false;
+    state.pending = false;
+    state.query = '';
+    if (which === 'bags') {
+      state.errors = true;
+      state.ideas = true;
+    }
+    if (searchInput) {
+      searchInput.value = '';
+    }
+    paintSearchChrome();
+    if (!ran) {
+      return;
+    }
+    vscode.postMessage({ type: 'searchClose', page: which, ran: true });
+  }
+
+  function toggleSearchChip(which) {
+    if (which === 'error') {
+      if (search.bags.errors && !search.bags.ideas) {
+        return;
+      }
+      search.bags.errors = !search.bags.errors;
+    } else {
+      if (search.bags.ideas && !search.bags.errors) {
+        return;
+      }
+      search.bags.ideas = !search.bags.ideas;
+    }
+    paintSearchChrome();
+  }
+
+  function resetSearchUi() {
+    search.bags.open = false;
+    search.bags.ran = false;
+    search.bags.pending = false;
+    search.bags.query = '';
+    search.bags.errors = true;
+    search.bags.ideas = true;
+    search.fixes.open = false;
+    search.fixes.ran = false;
+    search.fixes.pending = false;
+    search.fixes.query = '';
+    if (searchInput) {
+      searchInput.value = '';
+    }
+    paintChrome();
+  }
+
+  function onSearchResult(message) {
+    const which = message.page === 'fixes' ? 'fixes' : 'bags';
+    const state = search[which];
+    const live = message.live === true;
+    state.pending = false;
+    state.ran = !live;
+    if (message.ok === false && typeof message.notice === 'string' && message.notice) {
+      showNotice(message.notice, 'error');
+    }
+    const incoming = Array.isArray(message.chips) ? message.chips : [];
+    if (!live && message.empty === true) {
+      if (which === 'fixes') {
+        if (fixesChips) {
+          fixesChips.replaceChildren();
+        }
+        showFixNotice('Результаты не обнаружены');
+      } else {
+        showStatus('Результаты не обнаружены', false);
+      }
+      return;
+    }
+    if (live && incoming.length === 0) {
+      if (which === 'fixes') {
+        showFixNotice('Нет данных для загрузки');
+      } else {
+        showStatus('Нет данных для загрузки', false);
+      }
+      return;
+    }
+    const payload = {
+      chips: incoming,
+      mode: 'replace',
+      hasMore: live && message.hasMore === true,
+      search: !live,
+    };
+    if (which === 'fixes') {
+      showFixChips(payload);
+      return;
+    }
+    showChips(payload);
+  }
+
   function applyToneFilter() {
+    if (search.bags.ran) {
+      chips.querySelectorAll(':scope > .report, :scope > .node, :scope > .talk').forEach((node) => {
+        if (!node.classList.contains('is-skel')) {
+          node.hidden = false;
+        }
+      });
+      syncDayMarks(chips);
+      updateBar();
+      return;
+    }
     chips.querySelectorAll(':scope > .report').forEach((article) => {
       if (article.classList.contains('is-skel')) {
         article.hidden = false;
@@ -551,6 +805,14 @@
 
   function applyReleaseFilter() {
     if (!fixesChips) {
+      return;
+    }
+    if (search.fixes.ran) {
+      fixesChips.querySelectorAll(':scope > .talk.is-release').forEach((row) => {
+        row.hidden = false;
+      });
+      syncDayMarks(fixesChips);
+      updateFixesBar();
       return;
     }
     fixesChips.querySelectorAll(':scope > .talk.is-release').forEach((row) => {
@@ -593,6 +855,7 @@
     paintToneFilters();
     paintSort();
     if (!sessionOn) {
+      paintSearchChrome();
       syncTalkForm();
       return;
     }
@@ -600,6 +863,7 @@
     filterMessages.hidden = onFixes;
     filterWithoutTask.hidden = onFixes;
     filterWithoutFix.hidden = onFixes;
+    paintSearchChrome();
     fixesView.hidden = !onFixes;
     if (onFixes) {
       status.hidden = true;
@@ -1344,8 +1608,19 @@
     if (mediaNext) {
       mediaNext.hidden = !several;
     }
-    const node = item.kind === 'video' ? mediaVideo : mediaImage;
-    if (!node) {
+    const remote = typeof item.url === 'string' && /^https:\/\//.test(item.url);
+    const preview =
+      typeof item.poster === 'string' &&
+      (/^https:\/\//.test(item.poster) || /^data:image\/[a-z0-9.+-]+;base64,/i.test(item.poster))
+        ? item.poster
+        : '';
+    const playable = item.kind === 'video' && remote;
+    const src = playable || remote ? item.url : preview;
+    const node = playable ? mediaVideo : mediaImage;
+    if (!node || !src) {
+      if (mediaFail) {
+        mediaFail.hidden = false;
+      }
       return;
     }
     node.hidden = false;
@@ -1359,7 +1634,7 @@
         mediaFail.hidden = false;
       }
     };
-    node.src = item.url;
+    node.src = src;
   }
 
   function paintMediaArrows() {
@@ -1840,8 +2115,9 @@
     );
   }
 
-  function openAnswered() {
-    chips.querySelectorAll(':scope > .report, :scope > .talk.is-channel').forEach((article) => {
+  function openAnswered(root, force) {
+    const box = root || chips;
+    box.querySelectorAll(':scope > .report, :scope > .talk').forEach((article) => {
       const id = article.dataset.id;
       if (!id || !article.querySelector('.chevron')) {
         return;
@@ -1849,11 +2125,14 @@
       if (
         article.classList.contains('is-locked') ||
         article.classList.contains('is-open') ||
-        userClosed.has(id) ||
         opening.has(id)
       ) {
         return;
       }
+      if (!force && userClosed.has(id)) {
+        return;
+      }
+      userClosed.delete(id);
       toggleThread(article, id);
     });
   }
@@ -1888,10 +2167,6 @@
       const line = document.createElement('div');
       line.className = 'chip-row';
       line.append(taskChip(reply));
-      const taskUrl = betaTaskUrl(reply.text);
-      if (taskUrl) {
-        line.append(taskCopyButton(taskUrl));
-      }
       if (channel) {
         line.append(chatButton(reply.id, 'talk'));
       }
@@ -2054,10 +2329,20 @@
     name.className = 'talk-task-name';
     name.textContent = reply.name || '—';
     face.append(name);
-    button.append(plate, label, face);
+    button.append(plate, label);
+    if (url) {
+      button.append(taskLinkMark());
+    }
+    button.append(face);
     button.addEventListener('click', (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if (event.target instanceof Element && event.target.closest('.talk-task-link')) {
+        if (url) {
+          vscode.postMessage({ type: 'clipboardWrite', text: url, kind: 'link' });
+        }
+        return;
+      }
       if (!url) {
         return;
       }
@@ -2079,14 +2364,19 @@
     return button;
   }
 
-  function taskCopyButton(url) {
-    const button = iconButton('bf-chat bf-task-copy', 'Копировать ссылку', COPY_LINK, '16');
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      vscode.postMessage({ type: 'clipboardWrite', text: url, kind: 'link' });
-    });
-    return button;
+  function taskLinkMark() {
+    const mark = document.createElement('span');
+    mark.className = 'talk-task-link';
+    mark.setAttribute('role', 'button');
+    mark.title = 'Копировать ссылку';
+    mark.setAttribute('aria-label', 'Копировать ссылку');
+    const icon = svg('0 0 24 24', '12', '12');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', LINK);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    mark.append(icon);
+    return mark;
   }
 
   function placeFixed(node, x, y) {
@@ -2312,12 +2602,21 @@
     syncJiraAuth();
   }
 
-  function closeJiraCreate() {
-    jiraTicket += 1;
-    jiraSearchTicket += 1;
+  function closeJiraCreate(options) {
+    const keepTicket = Boolean(options && options.keepTicket);
+    if (!keepTicket) {
+      jiraTicket += 1;
+      jiraSearchTicket += 1;
+      jiraParentId = '';
+      jiraReplyId = '';
+      jiraIssueUrl = '';
+      jiraIssueKey = '';
+      jiraOriginIds = [];
+      jiraMode = 'create';
+    }
     jiraBusy = false;
+    jiraLoading = false;
     window.clearTimeout(jiraSearchTimer);
-    jiraParentId = '';
     jiraEpic = null;
     jiraSaved = [];
     if (jiraCreate) {
@@ -2340,6 +2639,9 @@
       jiraHits.replaceChildren();
     }
     paintJiraEpic();
+    if (!keepTicket) {
+      setJiraHeading('Задача в эпик');
+    }
     syncJiraSave();
   }
 
@@ -2361,32 +2663,39 @@
     if (!jiraSave || !jiraTitle || !jiraBody || !jiraSearch) {
       return;
     }
-    const ready = jiraEpic && jiraTitle.value.trim() && jiraBodyText().trim();
-    jiraSave.disabled = jiraBusy || !ready;
-    jiraTitle.disabled = jiraBusy;
-    jiraBody.contentEditable = jiraBusy ? 'false' : 'true';
-    jiraBody.setAttribute('aria-disabled', jiraBusy ? 'true' : 'false');
-    jiraSearch.disabled = jiraBusy;
+    const locked = jiraBusy || jiraLoading;
+    const ready = jiraEpic && jiraTitle.value.trim() && jiraBodyReady();
+    jiraSave.disabled = locked || !ready;
+    jiraTitle.disabled = locked;
+    jiraBody.contentEditable = locked ? 'false' : 'true';
+    jiraBody.setAttribute('aria-disabled', locked ? 'true' : 'false');
+    jiraSearch.disabled = locked;
     if (jiraClose) {
       jiraClose.disabled = jiraBusy;
     }
     if (jiraTypeBug) {
-      jiraTypeBug.disabled = jiraBusy;
+      jiraTypeBug.disabled = locked;
     }
     if (jiraTypeIdea) {
-      jiraTypeIdea.disabled = jiraBusy;
+      jiraTypeIdea.disabled = locked;
     }
     if (jiraHits) {
       jiraHits.querySelectorAll('button').forEach((button) => {
-        button.disabled = jiraBusy;
+        button.disabled = locked;
       });
     }
     document.querySelectorAll('.bf-jira-x').forEach((button) => {
-      button.disabled = jiraBusy;
+      button.disabled = locked;
     });
     document.querySelectorAll('.bf-jira-file').forEach((square) => {
-      square.draggable = !jiraBusy;
+      square.draggable = !locked;
     });
+    if (jiraLoad) {
+      jiraLoad.hidden = !jiraLoading;
+    }
+    if (jiraCreateCard) {
+      jiraCreateCard.setAttribute('aria-busy', jiraLoading ? 'true' : 'false');
+    }
   }
 
   function paintJiraType() {
@@ -2494,7 +2803,7 @@
   }
 
   function openJiraAuth(message) {
-    closeJiraCreate();
+    closeJiraCreate({ keepTicket: true });
     jiraParentId = typeof message.parentId === 'string' ? message.parentId : '';
     if (jiraEmail) {
       jiraEmail.value = typeof message.email === 'string' ? message.email : '';
@@ -2519,6 +2828,12 @@
     jiraTicket += 1;
     jiraSearchTicket += 1;
     jiraBusy = false;
+    jiraLoading = false;
+    jiraMode = 'create';
+    jiraReplyId = '';
+    jiraIssueUrl = '';
+    jiraIssueKey = '';
+    jiraOriginIds = [];
     jiraParentId = message.parentId;
     jiraSaved = takeJiraEpics(message.epics);
     jiraEpic = null;
@@ -2543,12 +2858,254 @@
     }
     paintJiraEpic();
     paintJiraHits(jiraSaved, true);
+    setJiraHeading('Задача в эпик');
     if (jiraCreate) {
       jiraCreate.hidden = false;
       jiraCreate.scrollTop = 0;
     }
+    if (jiraForm) {
+      jiraForm.scrollTop = 0;
+    }
     syncJiraSave();
     syncJiraShade();
+    resetJiraHistory();
+    if (jiraTitle) {
+      jiraTitle.focus();
+    }
+  }
+
+  function setJiraHeading(text) {
+    if (jiraCreateTitle) {
+      jiraCreateTitle.textContent = text;
+    }
+  }
+
+  function looksLikeJiraIssue(url) {
+    return (
+      /\/browse\/[A-Z][A-Z0-9]+-\d+(?:\/|$|\?|#)/i.test(url) ||
+      /[?&]selectedIssue=[A-Z][A-Z0-9]+-\d+/i.test(url)
+    );
+  }
+
+  function jiraBodyReady() {
+    if (jiraBodyText().trim()) {
+      return true;
+    }
+    return jiraMode === 'edit' && Boolean(jiraBody && jiraBody.querySelector('.bf-jira-inline'));
+  }
+
+  function jiraFileUrl(id) {
+    return 'jira:' + id;
+  }
+
+  function jiraMediaSize(value) {
+    return typeof value === 'number' && value > 0 && value <= 4000 ? Math.round(value) : 150;
+  }
+
+  function takeJiraIssueFiles(raw) {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const items = [];
+    const seen = new Set();
+    raw.forEach((item) => {
+      if (!item || typeof item.attachmentId !== 'string' || !/^\d+$/.test(item.attachmentId) || seen.has(item.attachmentId)) {
+        return;
+      }
+      seen.add(item.attachmentId);
+      const mediaId =
+        typeof item.mediaId === 'string' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(item.mediaId)
+          ? item.mediaId
+          : '';
+      const preview =
+        typeof item.preview === 'string' &&
+        /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+$/i.test(item.preview) &&
+        item.preview.length < 600000
+          ? item.preview
+          : '';
+      items.push({
+        url: jiraFileUrl(item.attachmentId),
+        kind: item.video === true ? 'video' : 'image',
+        poster: preview,
+        host: 'jira',
+        name: typeof item.name === 'string' ? item.name : '',
+        attachmentId: item.attachmentId,
+        mediaId: mediaId,
+      });
+    });
+    return items;
+  }
+
+  function takeJiraIssueParts(raw, files) {
+    if (!Array.isArray(raw)) {
+      return [];
+    }
+    const parts = [];
+    raw.forEach((item) => {
+      if (!item) {
+        return;
+      }
+      if (item.kind === 'text' && typeof item.text === 'string') {
+        parts.push({ kind: 'text', text: item.text });
+        return;
+      }
+      if (item.kind !== 'media') {
+        return;
+      }
+      const attachmentId = typeof item.attachmentId === 'string' ? item.attachmentId : '';
+      const mediaId = typeof item.mediaId === 'string' ? item.mediaId : '';
+      let media = files.find(
+        (file) => (attachmentId && file.attachmentId === attachmentId) || (mediaId && file.mediaId === mediaId),
+      );
+      if (!media && mediaId) {
+        media = {
+          url: 'jira-media:' + mediaId,
+          kind: item.video === true ? 'video' : 'image',
+          poster: '',
+          host: 'jira',
+          name: typeof item.name === 'string' ? item.name : '',
+          attachmentId: '',
+          mediaId: mediaId,
+        };
+        files.push(media);
+      }
+      if (!media) {
+        return;
+      }
+      parts.push({
+        kind: 'media',
+        url: media.url,
+        width: jiraMediaSize(item.width),
+        height: jiraMediaSize(item.height),
+      });
+    });
+    return parts;
+  }
+
+  function beginJiraEdit(parentId, replyId, url) {
+    closeJiraAuth();
+    jiraTicket += 1;
+    jiraSearchTicket += 1;
+    window.clearTimeout(jiraSearchTimer);
+    jiraBusy = false;
+    jiraLoading = true;
+    jiraMode = 'edit';
+    jiraParentId = parentId;
+    jiraReplyId = replyId;
+    jiraIssueUrl = url;
+    jiraIssueKey = '';
+    jiraOriginIds = [];
+    jiraEpic = null;
+    jiraSaved = [];
+    jiraMedia = [];
+    jiraRow = [];
+    jiraMediaDrag = '';
+    jiraType = 'Bug';
+    paintJiraType();
+    if (jiraSearch) {
+      jiraSearch.value = '';
+    }
+    if (jiraTitle) {
+      jiraTitle.value = '';
+    }
+    if (jiraBody) {
+      jiraBody.replaceChildren();
+    }
+    if (jiraHits) {
+      jiraHits.replaceChildren();
+    }
+    if (jiraCreateCard) {
+      jiraCreateCard.style.width = '';
+      jiraCreateCard.style.height = '';
+    }
+    paintJiraFiles();
+    paintJiraEpic();
+    setJiraHeading('Читаю задачу…');
+    if (jiraCreate) {
+      jiraCreate.hidden = false;
+      jiraCreate.scrollTop = 0;
+    }
+    if (jiraForm) {
+      jiraForm.scrollTop = 0;
+    }
+    syncJiraSave();
+    syncJiraShade();
+    vscode.postMessage({ type: 'openJiraEdit', parentId: parentId, url: url, ticket: jiraTicket });
+  }
+
+  function applyJiraEdit(message) {
+    if (message.ticket !== jiraTicket) {
+      return;
+    }
+    closeJiraAuth();
+    if (message.ok !== true) {
+      const parentId = jiraParentId;
+      const replyId = jiraReplyId;
+      const url = jiraIssueUrl;
+      const anchor = taskAnchor;
+      const fallback = message.fallback === true;
+      const notice = typeof message.notice === 'string' ? message.notice : '';
+      closeJiraCreate();
+      if (fallback && parentId && url) {
+        taskParentId = parentId;
+        taskReplyId = replyId;
+        taskAnchor = anchor;
+        if (taskMenu) {
+          taskMenu.dataset.url = url;
+        }
+        openTaskPanel(anchor);
+      }
+      if (notice) {
+        showNotice(notice, 'error');
+      }
+      return;
+    }
+    jiraLoading = false;
+    jiraBusy = false;
+    jiraMode = 'edit';
+    jiraParentId = typeof message.parentId === 'string' ? message.parentId : jiraParentId;
+    jiraIssueKey = typeof message.issueKey === 'string' ? message.issueKey : '';
+    jiraIssueUrl = typeof message.issueUrl === 'string' ? message.issueUrl : jiraIssueUrl;
+    jiraSaved = takeJiraEpics(message.epics);
+    const picked = takeJiraEpics(message.epic ? [message.epic] : []);
+    jiraEpic = picked[0] || null;
+    if (jiraEpic && !jiraSaved.some((item) => item.url === jiraEpic.url)) {
+      jiraSaved = [jiraEpic].concat(jiraSaved);
+    }
+    if (jiraSearch) {
+      jiraSearch.value = '';
+    }
+    if (jiraTitle) {
+      jiraTitle.value = typeof message.title === 'string' ? message.title : '';
+    }
+    const files = takeJiraIssueFiles(message.files);
+    jiraRow = files.slice();
+    jiraOriginIds = files.map((item) => item.attachmentId);
+    const parts = takeJiraIssueParts(message.parts, files);
+    jiraMedia = files.concat(takeJiraMedia(message.media));
+    paintJiraBody(parts);
+    paintJiraFiles();
+    jiraType = typeof message.issueType === 'string' && message.issueType ? message.issueType : 'Bug';
+    paintJiraType();
+    if (jiraCreateCard) {
+      jiraCreateCard.style.width = '';
+      jiraCreateCard.style.height = '';
+    }
+    paintJiraEpic();
+    paintJiraHits(jiraSaved, true);
+    setJiraHeading(jiraIssueKey ? 'Задача ' + jiraIssueKey : 'Задача в эпик');
+    if (jiraCreate) {
+      jiraCreate.hidden = false;
+      jiraCreate.scrollTop = 0;
+    }
+    const textAnchor = jiraTitle ? jiraTitle.previousElementSibling : jiraBodyLabel;
+    if (jiraForm && textAnchor) {
+      jiraForm.scrollTop = Math.max(0, textAnchor.offsetTop - 8);
+    }
+    syncJiraSave();
+    syncJiraShade();
+    resetJiraHistory();
     if (jiraTitle) {
       jiraTitle.focus();
     }
@@ -2557,6 +3114,9 @@
   function syncJiraShade() {
     if (jiraCreate && jiraCreateBar && jiraCreateThumb) {
       updateOverlay(jiraCreate, jiraCreateBar, jiraCreateThumb);
+    }
+    if (jiraForm && jiraFormBar && jiraFormThumb) {
+      updateOverlay(jiraForm, jiraFormBar, jiraFormThumb);
     }
     if (jiraBody && jiraBodyBar && jiraBodyThumb) {
       updateOverlay(jiraBody, jiraBodyBar, jiraBodyThumb);
@@ -2617,6 +3177,9 @@
         kind: item.kind,
         poster: typeof item.poster === 'string' ? item.poster : '',
         host: 'discord',
+        name: '',
+        attachmentId: '',
+        mediaId: '',
       });
     });
     return items;
@@ -2656,7 +3219,7 @@
           return;
         }
         if (child.nodeName === 'DIV' || child.nodeName === 'P') {
-          if (text.length > 0 && !text.endsWith('\n')) {
+          if (!jiraImageWrap(child) && text.length > 0 && !text.endsWith('\n')) {
             text += '\n';
           }
           walk(child);
@@ -2669,26 +3232,397 @@
       walk(jiraBody);
     }
     flush();
-    return parts;
+    return tightenJiraParts(parts);
   }
 
-  function paintJiraFiles() {
-    if (!jiraFiles) {
+  function jiraBreakText(value) {
+    const text = String(value || '');
+    if (!text) {
+      return true;
+    }
+    if (/[^\s\u00a0]/.test(text)) {
+      return false;
+    }
+    return /[\n\r]/.test(text) || /^[\u00a0]*$/.test(text);
+  }
+
+  function tightenJiraParts(parts) {
+    const out = [];
+    parts.forEach((part, index) => {
+      if (part.kind === 'text' && jiraBreakText(part.text)) {
+        const prev = out[out.length - 1];
+        const next = parts.slice(index + 1).find((item) => item.kind === 'media' || (item.kind === 'text' && !jiraBreakText(item.text)));
+        if (prev && prev.kind === 'media' && next && next.kind === 'media') {
+          return;
+        }
+      }
+      const last = out[out.length - 1];
+      if (part.kind === 'text' && last && last.kind === 'text') {
+        last.text += part.text;
+        return;
+      }
+      out.push(part.kind === 'text' ? { kind: 'text', text: part.text } : part);
+    });
+    return out;
+  }
+
+  function jiraGapNode(node) {
+    if (!node) {
+      return false;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      return jiraBreakText(node.textContent);
+    }
+    if (node.nodeName === 'BR') {
+      return true;
+    }
+    if ((node.nodeName === 'DIV' || node.nodeName === 'P') && !node.classList.contains('bf-jira-inline')) {
+      return Array.from(node.childNodes).every((child) => jiraGapNode(child));
+    }
+    return false;
+  }
+
+  function jiraImageWrap(node) {
+    if (!node || node.nodeType !== Node.ELEMENT_NODE || node.classList.contains('bf-jira-inline')) {
+      return false;
+    }
+    if (node.nodeName !== 'DIV' && node.nodeName !== 'P') {
+      return false;
+    }
+    return Array.from(node.childNodes).every((child) => jiraGapNode(child) || isJiraInline(child) || jiraImageWrap(child));
+  }
+
+  function nodesBetween(start, end) {
+    const nodes = [];
+    let node = start.nextSibling;
+    if (!node && start.parentNode && start.parentNode !== jiraBody) {
+      node = start.parentNode.nextSibling;
+    }
+    let guard = 0;
+    while (node && node !== end && guard < 200) {
+      guard += 1;
+      if (node.contains(end)) {
+        node = node.firstChild;
+        continue;
+      }
+      nodes.push(node);
+      node = node.nextSibling || (node.parentNode && node.parentNode !== jiraBody ? node.parentNode.nextSibling : null);
+    }
+    return nodes;
+  }
+
+  function closeJiraImageGaps() {
+    if (!jiraBody) {
       return;
     }
-    jiraFiles.replaceChildren();
-    if (!jiraRow.length) {
-      jiraFiles.hidden = true;
+    for (let pass = 0; pass < 8; pass += 1) {
+      let changed = false;
+      Array.from(jiraBody.querySelectorAll('div, p')).forEach((el) => {
+        if (!jiraBody.contains(el) || el.classList.contains('bf-jira-inline')) {
+          return;
+        }
+        const kids = Array.from(el.childNodes);
+        if (!kids.length) {
+          el.remove();
+          changed = true;
+          return;
+        }
+        if (kids.every((child) => jiraGapNode(child) || isJiraInline(child))) {
+          el.replaceWith(...kids);
+          changed = true;
+        }
+      });
+      const images = Array.from(jiraBody.querySelectorAll('.bf-jira-inline'));
+      for (let i = 0; i < images.length - 1; i += 1) {
+        const between = nodesBetween(images[i], images[i + 1]);
+        if (between.length && between.every((node) => jiraGapNode(node))) {
+          between.forEach((node) => {
+            if (node.isConnected) {
+              node.remove();
+            }
+          });
+          changed = true;
+        }
+      }
+      if (!changed) {
+        return;
+      }
+    }
+  }
+
+  function jiraMeasure(node) {
+    if (!node) {
+      return 0;
+    }
+    if (node.nodeType === Node.TEXT_NODE) {
+      return (node.textContent || '').length;
+    }
+    if (isJiraInline(node) || node.nodeName === 'BR') {
+      return 1;
+    }
+    let size = 0;
+    node.childNodes.forEach((child) => {
+      size += jiraMeasure(child);
+    });
+    return size;
+  }
+
+  function jiraCaret() {
+    const selection = window.getSelection();
+    if (!jiraBody || !selection || selection.rangeCount === 0) {
+      return null;
+    }
+    const anchor = selection.anchorNode;
+    if (!anchor || !jiraBody.contains(anchor)) {
+      return null;
+    }
+    const anchorOffset = selection.anchorOffset;
+    let offset = 0;
+    const visit = (node) => {
+      if (node === anchor) {
+        if (node.nodeType === Node.TEXT_NODE) {
+          offset += Math.max(0, Math.min(anchorOffset, (node.textContent || '').length));
+          return true;
+        }
+        const kids = node.childNodes;
+        for (let i = 0; i < anchorOffset && i < kids.length; i += 1) {
+          offset += jiraMeasure(kids[i]);
+        }
+        return true;
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        offset += (node.textContent || '').length;
+        return false;
+      }
+      if (isJiraInline(node)) {
+        offset += 1;
+        return node.contains(anchor);
+      }
+      if (node.nodeName === 'BR') {
+        offset += 1;
+        return false;
+      }
+      for (const child of node.childNodes) {
+        if (visit(child)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    return visit(jiraBody) ? offset : null;
+  }
+
+  function placeJiraCaret(offset) {
+    if (!jiraBody) {
       return;
     }
-    jiraFiles.hidden = false;
-    jiraRow.forEach((item) => {
-      jiraFiles.append(jiraFileSquare(item));
+    jiraBody.focus();
+    const selection = window.getSelection();
+    if (!selection) {
+      return;
+    }
+    const range = document.createRange();
+    let left = typeof offset === 'number' && offset >= 0 ? offset : Number.MAX_SAFE_INTEGER;
+    const visit = (node) => {
+      if (node !== jiraBody && isJiraInline(node)) {
+        if (left <= 0) {
+          range.setStartBefore(node);
+          range.collapse(true);
+          return true;
+        }
+        left -= 1;
+        return false;
+      }
+      if (node.nodeType === Node.TEXT_NODE) {
+        const length = (node.textContent || '').length;
+        if (left <= length) {
+          range.setStart(node, left);
+          range.collapse(true);
+          return true;
+        }
+        left -= length;
+        return false;
+      }
+      if (node.nodeName === 'BR') {
+        if (left <= 0) {
+          range.setStartBefore(node);
+          range.collapse(true);
+          return true;
+        }
+        left -= 1;
+        return false;
+      }
+      for (const child of node.childNodes) {
+        if (visit(child)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    if (!visit(jiraBody)) {
+      range.selectNodeContents(jiraBody);
+      range.collapse(false);
+    }
+    selection.removeAllRanges();
+    selection.addRange(range);
+  }
+
+  function jiraHistoryKey(parts) {
+    return parts
+      .map((part) => (part.kind === 'text' ? 't:' + part.text : 'm:' + part.url + ':' + part.width + ':' + part.height))
+      .join('\u0000');
+  }
+
+  function touchJiraCaret() {
+    const current = jiraHistory[jiraHistoryAt];
+    if (!current || jiraHistoryLock) {
+      return;
+    }
+    const caret = jiraCaret();
+    if (caret !== null) {
+      current.caret = caret;
+    }
+  }
+
+  function commitJiraHistory() {
+    if (jiraHistoryLock || !jiraBody) {
+      return;
+    }
+    closeJiraImageGaps();
+    const parts = readJiraParts();
+    const caret = jiraCaret();
+    const key = jiraHistoryKey(parts);
+    const current = jiraHistory[jiraHistoryAt];
+    if (current && current.key === key) {
+      if (caret !== null) {
+        current.caret = caret;
+      }
+      return;
+    }
+    jiraHistory = jiraHistory.slice(0, jiraHistoryAt + 1);
+    jiraHistory.push({ key: key, parts: parts, caret: caret === null ? jiraMeasure(jiraBody) : caret });
+    if (jiraHistory.length > 100) {
+      jiraHistory.splice(0, jiraHistory.length - 100);
+    }
+    jiraHistoryAt = jiraHistory.length - 1;
+  }
+
+  function resetJiraHistory() {
+    jiraHistory = [];
+    jiraHistoryAt = -1;
+    jiraComposeOpen = false;
+    commitJiraHistory();
+  }
+
+  function showJiraHistory(index) {
+    const snap = jiraHistory[index];
+    if (!snap) {
+      return;
+    }
+    jiraHistoryAt = index;
+    jiraHistoryLock = true;
+    paintJiraBody(snap.parts);
+    placeJiraCaret(snap.caret);
+    jiraHistoryLock = false;
+    syncJiraSave();
+    syncJiraShade();
+  }
+
+  function undoJiraHistory() {
+    if (jiraUndoGuard || jiraHistoryLock || jiraBusy || jiraLoading || jiraHistoryAt <= 0) {
+      return;
+    }
+    jiraUndoGuard = true;
+    queueMicrotask(() => {
+      jiraUndoGuard = false;
+    });
+    showJiraHistory(jiraHistoryAt - 1);
+  }
+
+  function redoJiraHistory() {
+    if (jiraUndoGuard || jiraHistoryLock || jiraBusy || jiraLoading || jiraHistoryAt >= jiraHistory.length - 1) {
+      return;
+    }
+    jiraUndoGuard = true;
+    queueMicrotask(() => {
+      jiraUndoGuard = false;
+    });
+    showJiraHistory(jiraHistoryAt + 1);
+  }
+
+  function breakJiraLine() {
+    if (jiraLineGuard || jiraBusy || jiraLoading) {
+      return;
+    }
+    jiraLineGuard = true;
+    queueMicrotask(() => {
+      jiraLineGuard = false;
+    });
+    touchJiraCaret();
+    insertJiraText('\n');
+    commitJiraHistory();
+    syncJiraSave();
+    syncJiraShade();
+  }
+
+  function paintJiraBody(parts) {
+    if (!jiraBody) {
+      return;
+    }
+    jiraBody.replaceChildren();
+    parts.forEach((part) => {
+      if (part.kind === 'text') {
+        jiraBody.append(document.createTextNode(part.text));
+        return;
+      }
+      const item = jiraMedia.find((media) => media.url === part.url);
+      if (item) {
+        jiraBody.append(jiraInlineBlock(item, part.width, part.height));
+      }
+    });
+    closeJiraImageGaps();
+  }
+
+  function paintFileList(host, items, offer) {
+    if (!host) {
+      return;
+    }
+    host.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement('p');
+      empty.className = 'bf-jira-file-empty';
+      empty.textContent = offer ? 'Нет файлов' : 'Нет вложений';
+      host.append(empty);
+      return;
+    }
+    items.forEach((item) => {
+      host.append(jiraFileSquare(item, offer));
     });
   }
 
-  function jiraPoster(item) {
-    return item.kind === 'video' && /^https:\/\/\S+$/.test(String(item.poster || '')) ? item.poster : '';
+  function paintJiraFiles() {
+    const offers = jiraOffers();
+    paintFileList(jiraFiles, jiraRow, false);
+    paintFileList(jiraOfferFiles, offers, true);
+    if (jiraOffersBlock) {
+      jiraOffersBlock.hidden = offers.length === 0 && jiraMode !== 'edit';
+    }
+    syncJiraShade();
+  }
+
+  function jiraOffers() {
+    return jiraMedia.filter((item) => item.host !== 'jira' && !jiraRow.some((row) => row.url === item.url));
+  }
+
+  function jiraPreview(item) {
+    const poster = typeof item.poster === 'string' ? item.poster : '';
+    if (/^data:image\/[a-z0-9.+-]+;base64,/i.test(poster) || /^https:\/\/\S+$/.test(poster)) {
+      return poster;
+    }
+    if (item.kind !== 'video' && item.host !== 'jira' && /^https:\/\/\S+$/.test(item.url)) {
+      return item.url;
+    }
+    return '';
   }
 
   function jiraX(label) {
@@ -2700,45 +3634,75 @@
     return button;
   }
 
-  function jiraFileSquare(item) {
-    const square = document.createElement('div');
-    square.className = 'bf-jira-file';
-    square.draggable = !jiraBusy;
-    const video = item.kind === 'video';
-    square.setAttribute('aria-label', video ? 'Видео' : 'Изображение');
-    const poster = jiraPoster(item);
-    if (video && !poster) {
-      square.append(mediaGlyph(PLAY_LARGE, '16'));
-    } else {
+  function jiraFileFace(item, preview, large) {
+    if (preview) {
       const image = document.createElement('img');
       image.alt = '';
       image.draggable = false;
-      image.src = poster || item.url;
-      if (video) {
-        image.addEventListener('error', () => {
-          image.replaceWith(mediaGlyph(PLAY_LARGE, '16'));
-        });
-      }
-      square.append(image);
+      image.src = preview;
+      return image;
     }
-    const close = jiraX('Убрать из вложений');
-    close.addEventListener('pointerdown', (event) => {
-      event.stopPropagation();
-    });
-    close.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      jiraRow = jiraRow.filter((media) => media.url !== item.url);
-      paintJiraFiles();
-      syncJiraSave();
-    });
-    square.append(close);
+    if (item.kind === 'video') {
+      return mediaGlyph(PLAY_LARGE, large ? '28' : '16');
+    }
+    const name = document.createElement('span');
+    name.className = 'bf-jira-file-name';
+    name.textContent = item.name || 'Файл';
+    return name;
+  }
+
+  function jiraFileSquare(item, offer) {
+    const square = document.createElement('div');
+    square.className = 'bf-jira-file';
+    if (offer) {
+      square.classList.add('is-offer');
+    }
+    square.draggable = !jiraBusy && !jiraLoading;
+    const video = item.kind === 'video';
+    square.setAttribute(
+      'aria-label',
+      offer ? (video ? 'Добавить видео с бага' : 'Добавить изображение с бага') : item.name || (video ? 'Видео' : 'Изображение'),
+    );
+    if (offer) {
+      square.title = 'Нажмите, чтобы прикрепить к задаче';
+    }
+    const preview = jiraPreview(item);
+    const face = jiraFileFace(item, preview, false);
+    if (preview && video && face instanceof HTMLImageElement) {
+      face.addEventListener('error', () => {
+        face.replaceWith(mediaGlyph(PLAY_LARGE, '16'));
+      });
+    }
+    square.append(face);
+    if (!offer) {
+      const close = jiraX('Убрать из вложений');
+      close.addEventListener('pointerdown', (event) => {
+        event.stopPropagation();
+      });
+      close.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        jiraRow = jiraRow.filter((media) => media.url !== item.url);
+        paintJiraFiles();
+        syncJiraSave();
+      });
+      square.append(close);
+    }
     square.addEventListener('click', (event) => {
       if (event.target instanceof Element && event.target.closest('.bf-jira-x')) {
         return;
       }
       event.preventDefault();
       event.stopPropagation();
+      if (offer) {
+        if (jiraBusy || jiraLoading || jiraRow.some((media) => media.url === item.url)) {
+          return;
+        }
+        jiraRow = jiraRow.concat([item]);
+        paintJiraFiles();
+        syncJiraSave();
+        return;
+      }
       openJiraMedia(jiraRow, item);
     });
     square.addEventListener('dragstart', (event) => {
@@ -2758,39 +3722,36 @@
     return square;
   }
 
-  function jiraInlineBlock(item) {
+  function jiraInlineBlock(item, width, height) {
     const block = document.createElement('div');
     block.className = 'bf-jira-inline';
     block.contentEditable = 'false';
     block.dataset.url = item.url;
-    block.dataset.width = '150';
-    block.dataset.height = '150';
-    const video = item.kind === 'video';
-    const poster = jiraPoster(item);
-    if (video && !poster) {
+    block.dataset.width = String(jiraMediaSize(width));
+    block.dataset.height = String(jiraMediaSize(height));
+    const preview = jiraPreview(item);
+    if (!preview) {
       block.classList.add('is-plate');
-      block.append(mediaGlyph(PLAY_LARGE, '28'));
+      block.append(jiraFileFace(item, '', true));
     } else {
       const image = document.createElement('img');
       image.alt = '';
       image.draggable = false;
-      image.src = poster || item.url;
+      image.src = preview;
       image.addEventListener('load', () => {
-        const width = image.naturalWidth;
-        const height = image.naturalHeight;
-        if (width > 0 && height > 0) {
-          block.dataset.width = String(Math.max(1, Math.round((150 * width) / height)));
+        const naturalWidth = image.naturalWidth;
+        const naturalHeight = image.naturalHeight;
+        if (naturalWidth > 0 && naturalHeight > 0) {
+          block.dataset.width = String(Math.max(1, Math.round((150 * naturalWidth) / naturalHeight)));
           block.dataset.height = '150';
         }
       });
-      if (video) {
-        image.addEventListener('error', () => {
-          block.classList.add('is-plate');
-          image.replaceWith(mediaGlyph(PLAY_LARGE, '28'));
-          block.dataset.width = '150';
-          block.dataset.height = '150';
-        });
-      }
+      image.addEventListener('error', () => {
+        block.classList.add('is-plate');
+        image.replaceWith(jiraFileFace(item, '', true));
+        block.dataset.width = String(jiraMediaSize(width));
+        block.dataset.height = String(jiraMediaSize(height));
+      });
       block.append(image);
     }
     const close = jiraX('Убрать из текста');
@@ -2856,16 +3817,18 @@
     }
     syncJiraSave();
     syncJiraShade();
+    commitJiraHistory();
   }
 
   function insertJiraMedia(url, x, y) {
-    if (!jiraBody || jiraBusy) {
+    if (!jiraBody || jiraBusy || jiraLoading) {
       return;
     }
     const item = jiraMedia.find((media) => media.url === url);
     if (!item || jiraBody.querySelector('.bf-jira-inline[data-url="' + CSS.escape(item.url) + '"]')) {
       return;
     }
+    touchJiraCaret();
     const block = jiraInlineBlock(item);
     const pos = document.caretPositionFromPoint(x, y);
     const node = pos && jiraBody.contains(pos.offsetNode) ? pos.offsetNode : null;
@@ -2885,8 +3848,19 @@
     } else {
       jiraBody.append(block);
     }
+    if (item.host !== 'jira' && !jiraRow.some((row) => row.url === item.url)) {
+      jiraRow = jiraRow.concat([item]);
+      paintJiraFiles();
+    }
     syncJiraSave();
     syncJiraShade();
+    commitJiraHistory();
+    requestAnimationFrame(() => {
+      if (!jiraBody || !jiraCreate || jiraCreate.hidden || jiraHistoryLock) {
+        return;
+      }
+      commitJiraHistory();
+    });
   }
 
   function insertJiraText(text) {
@@ -2908,18 +3882,79 @@
     selection.addRange(range);
   }
 
+  function jiraMediaPayload(item, width, height) {
+    return {
+      kind: 'media',
+      host: item.host === 'jira' ? 'jira' : 'discord',
+      url: item.host === 'jira' ? '' : item.url,
+      attachmentId: item.attachmentId || '',
+      mediaId: item.mediaId || '',
+      name: item.name || '',
+      video: item.kind === 'video',
+      width: jiraMediaSize(width),
+      height: jiraMediaSize(height),
+    };
+  }
+
+  function jiraDropPayload() {
+    const still = new Set();
+    const mark = (item) => {
+      if (item && item.attachmentId) {
+        still.add(item.attachmentId);
+      }
+    };
+    jiraRow.forEach(mark);
+    readJiraParts().forEach((part) => {
+      if (part.kind === 'media') {
+        mark(jiraMedia.find((media) => media.url === part.url));
+      }
+    });
+    return jiraOriginIds
+      .filter((id) => !still.has(id))
+      .map((id) => {
+        const item = jiraMedia.find((media) => media.attachmentId === id);
+        return { attachmentId: id, name: item && item.name ? item.name : id };
+      });
+  }
+
   function submitJiraCreate() {
-    if (jiraBusy || !jiraEpic || !jiraTitle || !jiraBody || !jiraParentId) {
+    if (jiraBusy || jiraLoading || !jiraEpic || !jiraTitle || !jiraBody || !jiraParentId) {
       return;
     }
     const title = jiraTitle.value.trim();
     const parts = readJiraParts();
     const body = parts.reduce((sum, part) => sum + (part.kind === 'text' ? part.text : ''), '').trim();
-    if (!title || !body) {
+    const hasInline = parts.some((part) => part.kind === 'media');
+    if (!title || (!body && !(jiraMode === 'edit' && hasInline))) {
       return;
     }
     jiraBusy = true;
     syncJiraSave();
+    const payloadParts = parts
+      .map((part) => {
+        if (part.kind === 'text') {
+          return { kind: 'text', text: part.text };
+        }
+        const item = jiraMedia.find((media) => media.url === part.url);
+        return item ? jiraMediaPayload(item, part.width, part.height) : null;
+      })
+      .filter(Boolean);
+    if (jiraMode === 'edit') {
+      vscode.postMessage({
+        type: 'updateJiraIssue',
+        parentId: jiraParentId,
+        issueUrl: jiraIssueUrl,
+        url: jiraEpic.url,
+        title: title,
+        body: body,
+        parts: payloadParts,
+        attach: jiraRow.map((item) => jiraMediaPayload(item, 0, 0)),
+        drop: jiraDropPayload(),
+        issueType: jiraType,
+        ticket: jiraTicket,
+      });
+      return;
+    }
     vscode.postMessage({
       type: 'createJiraIssue',
       parentId: jiraParentId,
@@ -3283,9 +4318,19 @@
   }
 
   function channelNode(id) {
-    return chips.querySelector(
-      ':scope > .report[data-id="' + cssEscape(id) + '"], :scope > .talk[data-id="' + cssEscape(id) + '"]',
-    );
+    const selector =
+      ':scope > .report[data-id="' + cssEscape(id) + '"], :scope > .talk[data-id="' + cssEscape(id) + '"]';
+    if (page === 'fixes' && fixesChips) {
+      const fix = fixesChips.querySelector(selector);
+      if (fix) {
+        return fix;
+      }
+    }
+    const bag = chips.querySelector(selector);
+    if (bag) {
+      return bag;
+    }
+    return fixesChips ? fixesChips.querySelector(selector) : null;
   }
 
   function flashChip(id) {
@@ -3351,6 +4396,30 @@
     const ready = spec.reply ? replySource(field).length > 0 : !!spec.input.value.trim();
     spec.button.disabled = busy || !ready;
     spec.button.setAttribute('aria-busy', busy ? 'true' : 'false');
+    paintReplySpark(field);
+  }
+
+  /** Loader on the fill sparkle until the agent returns. */
+  function paintReplySpark(field) {
+    const spec = textFields[field];
+    if (!spec || !spec.button) {
+      return;
+    }
+    const busy = textBusy.has(field);
+    const mode = busy ? 'loader' : 'spark';
+    const reply = spec.reply === true;
+    spec.button.classList.toggle('is-busy', busy);
+    spec.button.setAttribute('aria-label', busy ? (reply ? 'Готовлю ответ' : 'Правлю текст') : (reply ? 'Предложить ответ' : 'Править текст'));
+    if (spec.button.dataset.icon === mode && spec.button.querySelector('svg')) {
+      return;
+    }
+    const icon = svg('0 0 24 24', '18', '18');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', busy ? LOADER_ICON : SPARKLE_FILL_ICON);
+    path.setAttribute('fill', 'currentColor');
+    icon.append(path);
+    spec.button.replaceChildren(icon);
+    spec.button.dataset.icon = mode;
   }
 
   function dialogFieldOpen(toggle, field) {
@@ -3442,9 +4511,16 @@
       textToneMenu.hidden = true;
     }
     textMenu.dataset.field = field;
-    const reply = textFields[field].reply === true;
+    const spec = textFields[field];
+    const reply = spec.reply === true;
+    const own = !!(spec.input && spec.input.value.trim());
     textMenu.querySelectorAll('[data-action]').forEach((item) => {
-      item.disabled = reply && item.dataset.action !== 'suggest';
+      const action = item.dataset.action;
+      if (!reply || action === 'suggest') {
+        item.disabled = false;
+        return;
+      }
+      item.disabled = !(own && (action === 'proofread' || action === 'improve'));
     });
     const rect = button.getBoundingClientRect();
     placeMenu(textMenu, rect.left, rect.bottom + 4);
@@ -3474,10 +4550,11 @@
       return;
     }
     const reply = spec.reply === true;
-    if (reply && action !== 'suggest') {
+    const editOwn = reply && (action === 'proofread' || action === 'improve');
+    if (reply && action !== 'suggest' && !editOwn) {
       return;
     }
-    const text = reply ? replySource(field) : spec.input.value.trim();
+    const text = reply && !editOwn ? replySource(field) : spec.input.value.trim();
     if (!text) {
       return;
     }
@@ -3492,7 +4569,7 @@
       action: action,
       text: text,
     };
-    if (reply) {
+    if (reply && !editOwn) {
       textVariant[field] += 1;
       message.mode = 'reply';
       message.variant = textVariant[field];
@@ -4204,6 +5281,9 @@
   }
 
   function showChips(message) {
+    if ((search.bags.ran || search.bags.pending) && message.search !== true) {
+      return;
+    }
     bagsBody = 'list';
     banner.hidden = true;
     hasMore = message.hasMore === true;
@@ -4234,7 +5314,11 @@
           chips.append(fragment);
         }
         ensureChannelLoad();
-        applyToneFilter();
+        if (message.search === true) {
+          revealSearchHits(chips);
+        } else {
+          applyToneFilter();
+        }
       };
       if (message.mode === 'prepend') {
         keepScroll(paintIncoming);
@@ -4263,7 +5347,11 @@
       incoming.forEach((chip) => fragment.appendChild(channelItem(chip)));
       chips.append(fragment);
       ensureChannelLoad();
-      applyToneFilter();
+      if (message.search === true) {
+        revealSearchHits(chips);
+      } else {
+        applyToneFilter();
+      }
       requestAnimationFrame(() => {
         scrollToBottom();
         updateBar();
@@ -4313,7 +5401,9 @@
 
   function showBanner(text) {
     loading = false;
-    clearSkeletons();
+    if (!search.bags.pending) {
+      clearSkeletons();
+    }
     if (!sessionOn) {
       showStatus(text, false);
       return;
@@ -6106,9 +7196,41 @@
   });
 
   sortOrder.addEventListener('click', () => {
+    if (searchNow().ran) {
+      return;
+    }
     sortOldest = !sortOldest;
     paintSort();
     vscode.postMessage({ type: 'toggleSort' });
+  });
+
+  searchOpen?.addEventListener('click', () => {
+    const state = searchNow();
+    if (!state.open) {
+      state.open = true;
+      paintSearchChrome();
+      searchInput?.focus();
+      return;
+    }
+    runSearch();
+  });
+  searchClose?.addEventListener('click', () => {
+    closeSearchUi();
+  });
+  searchInput?.addEventListener('input', () => {
+    searchNow().query = searchInput.value;
+  });
+  searchInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      runSearch();
+    }
+  });
+  searchError?.addEventListener('click', () => {
+    toggleSearchChip('error');
+  });
+  searchIdea?.addEventListener('click', () => {
+    toggleSearchChip('idea');
   });
 
   fontGrow.addEventListener('click', () => {
@@ -6278,7 +7400,25 @@
   taskMenuEdit?.addEventListener('click', (event) => {
     event.preventDefault();
     event.stopPropagation();
-    openTaskPanel(taskAnchor);
+    const parentId = taskParentId;
+    const replyId = taskReplyId;
+    const url = taskMenu ? taskMenu.dataset.url || '' : '';
+    const anchor = taskAnchor;
+    closeTaskMenu();
+    if (!parentId || !url) {
+      return;
+    }
+    if (!looksLikeJiraIssue(url)) {
+      taskParentId = parentId;
+      taskReplyId = replyId;
+      taskAnchor = anchor;
+      if (taskMenu) {
+        taskMenu.dataset.url = url;
+      }
+      openTaskPanel(anchor);
+      return;
+    }
+    beginJiraEdit(parentId, replyId, url);
   });
   taskMenuDelete?.addEventListener('click', (event) => {
     event.preventDefault();
@@ -6388,24 +7528,85 @@
     }
   });
   jiraTitle?.addEventListener('input', () => syncJiraSave());
-  jiraBody?.addEventListener('input', () => {
+  if (jiraBody) {
+    const jiraBodyWatch = new MutationObserver(() => {
+      if (jiraHistoryLock || jiraComposeOpen) {
+        return;
+      }
+      commitJiraHistory();
+    });
+    jiraBodyWatch.observe(jiraBody, { childList: true, subtree: true, characterData: true });
+  }
+  jiraBody?.addEventListener('beforeinput', (event) => {
+    if (event.inputType === 'historyUndo') {
+      event.preventDefault();
+      undoJiraHistory();
+      return;
+    }
+    if (event.inputType === 'historyRedo') {
+      event.preventDefault();
+      redoJiraHistory();
+      return;
+    }
+    if (event.inputType === 'insertParagraph' || event.inputType === 'insertLineBreak') {
+      event.preventDefault();
+      breakJiraLine();
+      return;
+    }
+    if (event.inputType === 'insertCompositionText' || event.isComposing) {
+      if (!jiraComposeOpen) {
+        touchJiraCaret();
+        jiraComposeOpen = true;
+      }
+      return;
+    }
+    touchJiraCaret();
+  });
+  jiraBody?.addEventListener('input', (event) => {
+    if (event.isComposing) {
+      return;
+    }
+    jiraComposeOpen = false;
+    commitJiraHistory();
+    syncJiraSave();
+    syncJiraShade();
+  });
+  jiraBody?.addEventListener('compositionend', () => {
+    jiraComposeOpen = false;
+    commitJiraHistory();
     syncJiraSave();
     syncJiraShade();
   });
   jiraBody?.addEventListener('scroll', () => syncJiraShade());
   jiraBody?.addEventListener('keydown', (event) => {
+    const chord = (event.metaKey || event.ctrlKey) && !event.altKey;
+    const key = event.key.toLowerCase();
+    if (chord && key === 'z') {
+      event.preventDefault();
+      if (event.shiftKey) {
+        redoJiraHistory();
+      } else {
+        undoJiraHistory();
+      }
+      return;
+    }
+    if (chord && !event.shiftKey && key === 'y') {
+      event.preventDefault();
+      redoJiraHistory();
+      return;
+    }
     if (event.key !== 'Enter' || event.isComposing) {
       return;
     }
     event.preventDefault();
-    insertJiraText('\n');
-    syncJiraSave();
-    syncJiraShade();
+    breakJiraLine();
   });
   jiraBody?.addEventListener('paste', (event) => {
     event.preventDefault();
     const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+    touchJiraCaret();
     insertJiraText(text);
+    commitJiraHistory();
     syncJiraSave();
     syncJiraShade();
   });
@@ -6435,6 +7636,7 @@
       updateOverlay(jiraHits, jiraHitsBar, jiraHitsThumb);
     }
   });
+  jiraForm?.addEventListener('scroll', () => syncJiraShade());
   jiraCreate?.addEventListener('scroll', () => syncJiraShade());
   fixAndroid?.addEventListener('change', () => {
     keepOneOs(fixAndroid, fixIos, fixAndroid);
@@ -6742,6 +7944,9 @@
     if (!fixesChips || !fixesList) {
       return;
     }
+    if ((search.fixes.ran || search.fixes.pending) && message.search !== true) {
+      return;
+    }
     const incoming = takeChips(message.chips);
     const notice = typeof message.notice === 'string' ? message.notice : '';
     if (message.mode !== 'append') {
@@ -6779,6 +7984,10 @@
       fixesChips.append(fragment);
     }
     syncDayMarks(fixesChips);
+    if (message.search === true) {
+      revealSearchHits(fixesChips);
+      openAnswered(fixesChips, true);
+    }
     if (follow) {
       pinLiveEnd(fixesList, fixesChips);
     }
@@ -6893,6 +8102,14 @@
       onSyncFix(message);
       return;
     }
+    if (message.type === 'searchResult') {
+      onSearchResult(message);
+      return;
+    }
+    if (message.type === 'searchReset') {
+      resetSearchUi();
+      return;
+    }
     if (message.type === 'chips') {
       showChips(message);
       return;
@@ -6989,6 +8206,10 @@
       }
       return;
     }
+    if (message.type === 'jiraEdit') {
+      applyJiraEdit(message);
+      return;
+    }
     if (message.type === 'jiraCreate') {
       jiraBusy = false;
       if (message.ok === true) {
@@ -7071,7 +8292,9 @@
     }
     if (message.type === 'idle') {
       loading = false;
-      clearSkeletons();
+      if (!search.bags.pending) {
+        clearSkeletons();
+      }
       if (!listView.hidden) {
         ensureChannelLoad();
         layoutElbows(chips);

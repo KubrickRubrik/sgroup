@@ -213,6 +213,39 @@ export interface JiraDescriptionMedia {
   height: number;
 }
 
+export interface JiraIssueFile {
+  attachmentId: string;
+  name: string;
+  video: boolean;
+  mediaId: string;
+  preview: string;
+}
+
+export interface JiraIssueText {
+  kind: 'text';
+  text: string;
+}
+
+export interface JiraIssueMedia {
+  kind: 'media';
+  attachmentId: string;
+  mediaId: string;
+  name: string;
+  video: boolean;
+  width: number;
+  height: number;
+}
+
+export interface JiraIssueDraft {
+  key: string;
+  url: string;
+  summary: string;
+  issueType: string;
+  epic: JiraEpicHit | null;
+  files: JiraIssueFile[];
+  parts: Array<JiraIssueText | JiraIssueMedia>;
+}
+
 /** One file on the new issue. Scoped tokens only accept the gateway, same as JSON calls. */
 export async function uploadIssueFile(
   auth: JiraAuth,
@@ -278,11 +311,15 @@ export async function issueMediaId(auth: JiraAuth, attachmentId: string): Promis
       redirect: 'manual',
       headers: {
         Authorization: gate.authorization,
-        Accept: 'application/json',
+        // JSON is refused with 406 on this binary redirect, and then Location is absent.
+        Accept: '*/*',
       },
       signal: AbortSignal.timeout(20_000),
     });
     const location = response.headers.get('location') ?? '';
+    if (response.body) {
+      await response.body.cancel().then(() => undefined, () => undefined);
+    }
     const match = location.match(/\/file\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
     return match ? match[1] : '';
   } catch {
@@ -300,20 +337,7 @@ export async function writeIssueDescription(
   if (!projectKey(key)) {
     return { ok: false, detail: 'Нет ключа задачи' };
   }
-  const content: unknown[] = [];
-  for (const block of blocks) {
-    if (block.kind === 'text') {
-      const paragraph = adfParagraph(block.text);
-      if (paragraph) {
-        content.push(paragraph);
-      }
-      continue;
-    }
-    if (!block.id) {
-      continue;
-    }
-    content.push(mediaBlock(block));
-  }
+  const content = descriptionContent(blocks);
   if (content.length === 0) {
     return { ok: false, detail: 'Пустое описание' };
   }
@@ -324,6 +348,144 @@ export async function writeIssueDescription(
     return { ok: false, detail: called.detail || 'Jira не записала описание' };
   }
   return { ok: true };
+}
+
+/** Issue fields for the edit panel. `detail` is empty when the url is not an issue on `auth.site`. */
+export async function readIssue(
+  auth: JiraAuth,
+  issueUrl: string,
+): Promise<{ ok: true; issue: JiraIssueDraft } | { ok: false; detail: string; foreign: boolean }> {
+  const key = epicKeyFromUrl(issueUrl);
+  let origin = '';
+  try {
+    origin = new URL(issueUrl).origin;
+  } catch {
+    origin = '';
+  }
+  if (!projectKey(key) || origin !== jiraSite(auth.site)) {
+    return { ok: false, detail: '', foreign: true };
+  }
+  const called = await jiraCall(
+    auth,
+    'GET',
+    `/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary,description,issuetype,parent,attachment`,
+  );
+  if (!called.ok) {
+    return { ok: false, detail: called.detail || 'Не удалось прочитать задачу', foreign: false };
+  }
+  const issue = asRecord(called.body);
+  const fields = issue ? asRecord(issue.fields) : undefined;
+  if (!fields) {
+    return { ok: false, detail: 'Не удалось прочитать задачу', foreign: false };
+  }
+  const summary = typeof fields.summary === 'string' ? fields.summary.replace(/[\r\n]/g, ' ').trim() : '';
+  const typeRow = asRecord(fields.issuetype);
+  const issueType = typeRow && typeof typeRow.name === 'string' ? typeRow.name.trim() : '';
+  const epic = await parentEpic(auth, fields);
+  const rawFiles = rawAttachments(fields);
+  const files = await Promise.all(
+    rawFiles.map(async (file) => {
+      const [mediaId, preview] = await Promise.all([
+        issueMediaId(auth, file.id),
+        attachmentPreview(auth, file),
+      ]);
+      return {
+        attachmentId: file.id,
+        name: file.name,
+        video: file.video,
+        mediaId,
+        preview,
+      };
+    }),
+  );
+  const byMedia = new Map<string, JiraIssueFile>();
+  for (const file of files) {
+    if (file.mediaId) {
+      byMedia.set(file.mediaId.toLowerCase(), file);
+    }
+  }
+  return {
+    ok: true,
+    issue: {
+      key,
+      url: epicUrl(auth.site, key),
+      summary,
+      issueType,
+      epic,
+      files,
+      parts: readAdfParts(fields.description, byMedia),
+    },
+  };
+}
+
+/** Writes summary, type, epic and description together. Jira rejects the whole update when one field is wrong. */
+export async function updateIssue(
+  auth: JiraAuth,
+  issueKey: string,
+  epic: JiraEpicRef,
+  summary: string,
+  blocks: Array<JiraDescriptionBlock | JiraDescriptionMedia>,
+  issueType: string,
+): Promise<{ ok: true } | { ok: false; detail: string }> {
+  const title = summary.trim();
+  const key = issueKey.trim().toUpperCase();
+  const parent = epicKeyFromUrl(epic.url);
+  const type = issueTypeName(issueType);
+  if (!projectKey(key) || !projectKey(parent) || !title || !type) {
+    return { ok: false, detail: 'Не хватает эпика, названия или типа' };
+  }
+  if (title.length > SUMMARY_MAX) {
+    return { ok: false, detail: 'Название длиннее 255 символов' };
+  }
+  const bodyLength = blocks.reduce((sum, block) => sum + (block.kind === 'text' ? block.text.length : 0), 0);
+  if (bodyLength > BODY_MAX) {
+    return { ok: false, detail: 'Текст длиннее 20000 символов' };
+  }
+  const content = descriptionContent(blocks);
+  if (content.length === 0) {
+    return { ok: false, detail: 'Пустое описание' };
+  }
+  const called = await jiraCall(auth, 'PUT', `/rest/api/3/issue/${encodeURIComponent(key)}`, {
+    fields: {
+      summary: title,
+      description: { type: 'doc', version: 1, content },
+      issuetype: { name: type },
+      parent: { key: parent },
+    },
+  });
+  if (!called.ok) {
+    return { ok: false, detail: called.detail || 'Jira не записала задачу' };
+  }
+  return { ok: true };
+}
+
+/** Deletes attachments that still belong to the issue. Ids that are not on it are skipped. Returns ids Jira refused. */
+export async function deleteIssueFiles(auth: JiraAuth, issueKey: string, ids: string[]): Promise<string[]> {
+  const unique = [...new Set(ids.map((id) => id.trim()).filter((id) => /^\d+$/.test(id)))].slice(0, 40);
+  if (unique.length === 0) {
+    return [];
+  }
+  const key = issueKey.trim().toUpperCase();
+  if (!projectKey(key)) {
+    return unique;
+  }
+  const called = await jiraCall(auth, 'GET', `/rest/api/3/issue/${encodeURIComponent(key)}?fields=attachment`);
+  if (!called.ok) {
+    return unique;
+  }
+  const fields = asRecord(asRecord(called.body)?.fields);
+  const present = new Set(rawAttachments(fields).map((file) => file.id));
+  const failed: string[] = [];
+  for (const id of unique) {
+    if (!present.has(id)) {
+      continue;
+    }
+    const removed = await jiraCall(auth, 'DELETE', `/rest/api/3/attachment/${encodeURIComponent(id)}`);
+    if (!removed.ok) {
+      failed.push(id);
+    }
+  }
+  return failed;
 }
 
 function isIssueKey(value: string): boolean {
@@ -404,12 +566,280 @@ function adfParagraph(text: string): unknown | undefined {
   return { type: 'paragraph', content };
 }
 
+const PREVIEW_LIMIT = 400_000;
+const PREVIEW_MIME = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'image/bmp', 'image/avif']);
+
+function descriptionContent(blocks: Array<JiraDescriptionBlock | JiraDescriptionMedia>): unknown[] {
+  const content: unknown[] = [];
+  for (const block of blocks) {
+    if (block.kind === 'text') {
+      const paragraph = adfParagraph(block.text);
+      if (paragraph) {
+        content.push(paragraph);
+      }
+      continue;
+    }
+    if (!block.id) {
+      continue;
+    }
+    content.push(mediaBlock(block));
+  }
+  return content;
+}
+
+function issueTypeName(value: string): string {
+  const name = value.trim();
+  if (!name || name.length > 80 || /[\u0000-\u001f]/.test(name)) {
+    return '';
+  }
+  return name;
+}
+
+async function parentEpic(auth: JiraAuth, fields: Record<string, unknown>): Promise<JiraEpicHit | null> {
+  const parent = asRecord(fields.parent);
+  const key = parent && typeof parent.key === 'string' ? parent.key.trim().toUpperCase() : '';
+  if (!parent || !projectKey(key)) {
+    return null;
+  }
+  const parentFields = asRecord(parent.fields);
+  const type = parentFields ? asRecord(parentFields.issuetype) : undefined;
+  if (parentFields && type) {
+    if (!isEpicType(parentFields)) {
+      return null;
+    }
+    return readEpics(auth.site, { issues: [{ key, fields: parentFields }] })[0] ?? null;
+  }
+  const found = await readEpic(auth, key);
+  return found.ok ? (found.epics[0] ?? null) : null;
+}
+
+interface RawAttachment {
+  id: string;
+  name: string;
+  mime: string;
+  size: number;
+  video: boolean;
+}
+
+function rawAttachments(fields: Record<string, unknown> | undefined): RawAttachment[] {
+  const list = fields && Array.isArray(fields.attachment) ? fields.attachment : [];
+  const files: RawAttachment[] = [];
+  for (const item of list) {
+    const row = asRecord(item);
+    if (!row) {
+      continue;
+    }
+    const id = typeof row.id === 'string' || typeof row.id === 'number' ? String(row.id).trim() : '';
+    if (!/^\d+$/.test(id)) {
+      continue;
+    }
+    const filename = typeof row.filename === 'string' ? row.filename.replace(/[\r\n]/g, ' ').trim() : '';
+    const mime = typeof row.mimeType === 'string' ? row.mimeType.split(';')[0].trim().toLowerCase() : '';
+    const size = typeof row.size === 'number' && row.size > 0 ? row.size : 0;
+    files.push({
+      id,
+      name: filename.slice(0, 200) || id,
+      mime,
+      size,
+      video: mime.startsWith('video/'),
+    });
+    if (files.length >= 40) {
+      break;
+    }
+  }
+  return files;
+}
+
+function readAdfParts(doc: unknown, byMedia: Map<string, JiraIssueFile>): Array<JiraIssueText | JiraIssueMedia> {
+  const parts: Array<JiraIssueText | JiraIssueMedia> = [];
+  let text = '';
+  const flush = (): void => {
+    if (!text.trim()) {
+      text = '';
+      return;
+    }
+    parts.push({ kind: 'text', text: text.length > BODY_MAX ? text.slice(0, BODY_MAX) : text });
+    text = '';
+  };
+  const gap = (): void => {
+    if (text && !text.endsWith('\n')) {
+      text += '\n';
+    }
+  };
+  const takeMedia = (row: Record<string, unknown>): void => {
+    if (row.type !== 'media') {
+      if (Array.isArray(row.content)) {
+        for (const child of row.content) {
+          const nested = asRecord(child);
+          if (nested) {
+            takeMedia(nested);
+          }
+        }
+      }
+      return;
+    }
+    if (parts.length >= 80) {
+      return;
+    }
+    const attrs = asRecord(row.attrs) ?? {};
+    const id = typeof attrs.id === 'string' ? attrs.id.trim() : '';
+    if (!id) {
+      return;
+    }
+    flush();
+    const alt = typeof attrs.alt === 'string' ? attrs.alt.replace(/[\r\n]/g, ' ').trim() : '';
+    const file = id ? byMedia.get(id.toLowerCase()) : undefined;
+    const width = mediaAxis(attrs.width);
+    const height = mediaAxis(attrs.height);
+    parts.push({
+      kind: 'media',
+      attachmentId: file?.attachmentId ?? '',
+      mediaId: id,
+      name: (file?.name || alt || 'file').slice(0, 200),
+      video: file?.video === true,
+      width,
+      height,
+    });
+  };
+  const walkInline = (nodes: unknown[]): void => {
+    for (const node of nodes) {
+      const row = asRecord(node);
+      if (!row) {
+        continue;
+      }
+      if (row.type === 'media' || row.type === 'mediaSingle' || row.type === 'mediaGroup') {
+        takeMedia(row);
+        continue;
+      }
+      if (row.type === 'text' && typeof row.text === 'string') {
+        text += row.text;
+        continue;
+      }
+      if (row.type === 'hardBreak') {
+        text += '\n';
+        continue;
+      }
+      if (row.type === 'mention') {
+        const attrs = asRecord(row.attrs);
+        if (attrs && typeof attrs.text === 'string') {
+          text += attrs.text;
+        }
+        continue;
+      }
+      if (Array.isArray(row.content)) {
+        walkInline(row.content);
+      }
+    }
+  };
+  const walkBlock = (nodes: unknown[]): void => {
+    nodes.forEach((node, index) => {
+      const row = asRecord(node);
+      if (!row || typeof row.type !== 'string') {
+        return;
+      }
+      if (row.type === 'media' || row.type === 'mediaSingle' || row.type === 'mediaGroup') {
+        takeMedia(row);
+        return;
+      }
+      if (row.type === 'bulletList' || row.type === 'orderedList') {
+        const items = Array.isArray(row.content) ? row.content : [];
+        items.forEach((item, itemIndex) => {
+          const li = asRecord(item);
+          if (!li || !Array.isArray(li.content)) {
+            return;
+          }
+          if (itemIndex > 0 || index > 0) {
+            gap();
+          }
+          text += row.type === 'orderedList' ? `${itemIndex + 1}. ` : '- ';
+          walkBlock(li.content);
+        });
+        return;
+      }
+      if (index > 0) {
+        gap();
+      }
+      if (row.type === 'paragraph' || row.type === 'heading' || row.type === 'codeBlock') {
+        if (Array.isArray(row.content)) {
+          walkInline(row.content);
+        }
+        return;
+      }
+      if (Array.isArray(row.content)) {
+        walkBlock(row.content);
+      }
+    });
+  };
+  const root = asRecord(doc);
+  if (root && Array.isArray(root.content)) {
+    walkBlock(root.content);
+  }
+  flush();
+  return parts.slice(0, 80);
+}
+
+function mediaAxis(value: unknown): number {
+  return typeof value === 'number' && value > 0 && value <= 4000 ? Math.round(value) : 150;
+}
+
+async function attachmentPreview(auth: JiraAuth, file: RawAttachment): Promise<string> {
+  const thumb = await jiraImage(auth, `/rest/api/3/attachment/thumbnail/${file.id}`);
+  if (thumb) {
+    return thumb;
+  }
+  if (!PREVIEW_MIME.has(file.mime) || file.size > PREVIEW_LIMIT) {
+    return '';
+  }
+  return jiraImage(auth, `/rest/api/3/attachment/content/${file.id}`);
+}
+
+async function jiraImage(auth: JiraAuth, path: string): Promise<string> {
+  const gate = await jiraGate(auth);
+  if (!gate.ok) {
+    return '';
+  }
+  try {
+    // Thumbnail and content redirect to Media Services. The Location query carries the token,
+    // and fetch drops Authorization on that cross-origin hop.
+    const response = await fetch(`${GATEWAY}/${gate.cloudId}${path}`, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        Authorization: gate.authorization,
+        Accept: 'image/*,*/*',
+      },
+      signal: AbortSignal.timeout(20_000),
+    });
+    const mime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+    const length = Number(response.headers.get('content-length') ?? '');
+    if (!response.ok || !PREVIEW_MIME.has(mime) || (Number.isFinite(length) && length > PREVIEW_LIMIT)) {
+      if (response.body) {
+        await response.body.cancel().then(() => undefined, () => undefined);
+      }
+      return '';
+    }
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return dataImage(bytes, mime);
+  } catch {
+    return '';
+  }
+}
+
+function dataImage(bytes: Uint8Array, mime: string): string {
+  if (!PREVIEW_MIME.has(mime) || bytes.byteLength === 0 || bytes.byteLength > PREVIEW_LIMIT) {
+    return '';
+  }
+  return `data:${mime};base64,${Buffer.from(bytes).toString('base64')}`;
+}
+
 function mediaBlock(block: JiraDescriptionMedia): unknown {
   const width = block.width > 0 ? block.width : 150;
   const height = block.height > 0 ? block.height : 150;
+  // A bare width is a percentage capped at 100, and height is not an attribute.
+  // Either one makes Jira reject the description while the file stays in attachments.
   return {
     type: 'mediaSingle',
-    attrs: { layout: 'align-start', width, height },
+    attrs: { layout: 'align-start', width, widthType: 'pixel' },
     content: [
       {
         type: 'media',
@@ -536,7 +966,7 @@ interface JiraCall {
 
 async function jiraCall(
   auth: JiraAuth,
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   payload?: unknown,
 ): Promise<JiraCall> {

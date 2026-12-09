@@ -42,7 +42,11 @@ export function buildTextPrompt(opts: {
   variant?: number;
   previous?: string;
 }): string {
-  const lines = [`Follow the skill at: ${opts.skillPath}`, `Действие: ${ACTION_LABEL[opts.action]}`];
+  const lines = [
+    `Follow the skill at: ${opts.skillPath}`,
+    'Поле — готовый текст для пользователей релизного продукта, не реплика в чате. Не пиши «Камрад», «Сначала проКамрад, текст для поля BetaFix:», «текст для поля BetaFix:» и ход работы. Первая строка — уже сам текст.',
+    `Действие: ${ACTION_LABEL[opts.action]}`,
+  ];
   if (opts.reply) {
     lines.push('Режим: ответ');
   }
@@ -219,9 +223,20 @@ type AgentStream = {
 
 const STOCK_REPLY = 'проверьте, пожалуйста, актуальную версию приложения.';
 
+const FIELD_PREAMBLE =
+  /(?:^|\n)[ \t]*(?:сначала\s+про\s*)?камрад\s*,?\s*текст\s+для\s+поля(?:\s+betafix)?\s*:[ \t]*/gi;
+
 /** Drop agent narration and a stock closer the model adds on its own. */
 export function cleanFieldAnswer(answer: string, source: string): string {
-  let text = answer.replace(/читаю\s+(?:skill|скилл)[^.!\n]*[.!]?\s*/gi, '');
+  let text = answer.replace(FIELD_PREAMBLE, '\n');
+  if (!/^\s*камрад(?:\s|,|:|$)/i.test(source)) {
+    text = text.replace(/^[ \t]*(?:сначала\s+про\s*)?камрад\s*,\s*/i, '');
+  }
+  if (!/текст\s+для\s+поля/i.test(source)) {
+    text = text.replace(/^[ \t]*текст\s+для\s+поля(?:\s+betafix)?\s*:[ \t]*/i, '');
+  }
+  text = text.replace(/читаю\s+(?:skill|скилл)[^.!\n]*[.!]?\s*/gi, '');
+  text = text.replace(/^(?:сначала\s+)?проверяю\s+в\s+коде[^.!\n]*[.!]?\s*/i, '');
   if (!source.toLowerCase().includes(STOCK_REPLY)) {
     text = text.replace(/проверьте,\s+пожалуйста,\s+актуальную\s+версию\s+приложения\s*[.!]?\s*/gi, '');
   }

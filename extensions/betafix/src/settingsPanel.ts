@@ -64,6 +64,8 @@ export class BetaSettings implements vscode.Disposable {
   private pending?: ProfilePrefs;
   private jira: JiraSettingsView = { email: '', token: '', site: '', epics: [] };
   private jiraError = '';
+  private searchToken = '';
+  private searchTokenError = '';
 
   constructor(
     private readonly onChange: (field: FontField, value: number) => void,
@@ -77,6 +79,7 @@ export class BetaSettings implements vscode.Disposable {
     private readonly onListDir: (seq: number, rel: string) => void,
     private readonly onJiraAuth: (email: string, token: string, site: string) => void,
     private readonly onJiraForget: (url: string) => void,
+    private readonly onSearchToken: (value: string) => void,
   ) {}
 
   open(prefs: ProfilePrefs, jira: JiraSettingsView): void {
@@ -130,7 +133,17 @@ export class BetaSettings implements vscode.Disposable {
       jiraSite: this.jira.site,
       jiraEpics: this.jira.epics,
       jiraError: this.jiraError,
+      searchToken: this.searchToken,
+      searchTokenError: this.searchTokenError,
     });
+  }
+
+  setSearchToken(token: string, error = ''): void {
+    this.searchToken = token;
+    this.searchTokenError = error;
+    if (this.pending) {
+      this.push(this.pending);
+    }
   }
 
   setJira(jira: JiraSettingsView, error = ''): void {
@@ -220,6 +233,10 @@ export class BetaSettings implements vscode.Disposable {
     }
     if (row.type === 'forgetJiraEpic' && typeof row.url === 'string') {
       this.onJiraForget(row.url);
+      return;
+    }
+    if (row.type === 'setSearchToken' && typeof row.token === 'string') {
+      this.onSearchToken(row.token);
     }
   }
 }
@@ -296,6 +313,11 @@ function html(): string {
       background: var(--vscode-scrollbarSlider-background);
     }
     main { margin: 0 auto; max-width: 560px; padding: 20px 24px 40px; }
+    main > section + section {
+      border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border, #444));
+      margin-top: 8px;
+      padding-top: 16px;
+    }
     h2 { font-size: 1em; font-weight: 600; margin: 0 0 12px; }
     .row {
       align-items: center;
@@ -550,21 +572,30 @@ function html(): string {
       <h2>Каналы Discord</h2>
       ${polls}
       ${loads}
+      <div class="row">
+        <label for="searchToken">Токен поиска</label>
+        <input id="searchToken" type="text" spellcheck="false" autocomplete="off">
+        <span></span>
+      </div>
+      <p class="note">Токен аккаунта Discord, не бота. Кто откроет эти настройки на этой машине, увидит его и сможет искать сообщения гильдии от этого пользователя.</p>
+      <p id="search-token-error" class="jira-error" hidden></p>
     </section>
     <section>
       <h2>Шрифт</h2>
       ${rows}
     </section>
-    <div class="row">
-      <label for="openLinksInCursor">Открывать ссылку в IDE</label>
-      <input id="openLinksInCursor" type="checkbox" checked>
-      <span class="value" data-for="openLinksInCursor">вкл</span>
-    </div>
-    <div class="row">
-      <label for="openTaskLinksInIde">Открывать ссылки задач в IDE</label>
-      <input id="openTaskLinksInIde" type="checkbox">
-      <span class="value" data-for="openTaskLinksInIde">выкл</span>
-    </div>
+    <section>
+      <div class="row">
+        <label for="openLinksInCursor">Открывать ссылку в IDE</label>
+        <input id="openLinksInCursor" type="checkbox" checked>
+        <span class="value" data-for="openLinksInCursor">вкл</span>
+      </div>
+      <div class="row">
+        <label for="openTaskLinksInIde">Открывать ссылки задач в IDE</label>
+        <input id="openTaskLinksInIde" type="checkbox">
+        <span class="value" data-for="openTaskLinksInIde">выкл</span>
+      </div>
+    </section>
     <section>
       <h2>Текст</h2>
       <div class="row">
@@ -650,6 +681,8 @@ function html(): string {
     const jiraEmail = document.getElementById('jiraEmail');
     const jiraToken = document.getElementById('jiraToken');
     const jiraSite = document.getElementById('jiraSite');
+    const searchToken = document.getElementById('searchToken');
+    const searchTokenError = document.getElementById('search-token-error');
     const jiraError = document.getElementById('jira-error');
     const jiraEpics = document.getElementById('jira-epics');
     const pathNav = document.getElementById('path-nav');
@@ -694,6 +727,14 @@ function html(): string {
       }
       if (typeof fonts.jiraSite === 'string' && jiraSite && document.activeElement !== jiraSite) {
         jiraSite.value = fonts.jiraSite;
+      }
+      if (typeof fonts.searchToken === 'string' && searchToken && document.activeElement !== searchToken) {
+        searchToken.value = fonts.searchToken;
+      }
+      if (searchTokenError) {
+        const error = typeof fonts.searchTokenError === 'string' ? fonts.searchTokenError : '';
+        searchTokenError.hidden = !error;
+        searchTokenError.textContent = error;
       }
       if (jiraError) {
         const error = typeof fonts.jiraError === 'string' ? fonts.jiraError : '';
@@ -815,6 +856,9 @@ function html(): string {
     jiraEmail?.addEventListener('change', sendJira);
     jiraToken?.addEventListener('change', sendJira);
     jiraSite?.addEventListener('change', sendJira);
+    searchToken?.addEventListener('change', () => {
+      vscode.postMessage({ type: 'setSearchToken', token: searchToken.value });
+    });
     document.getElementById('download-text-skill')?.addEventListener('click', () => {
       vscode.postMessage({ type: 'downloadSkill' });
     });

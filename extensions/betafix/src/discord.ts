@@ -1494,18 +1494,29 @@ export async function messageThreadId(
   channelId: string,
   messageId: string,
 ): Promise<string> {
+  const thread = await messageThread(token, channelId, messageId);
+  return thread.id;
+}
+
+/** Thread started from a channel message. `replyCount` is 0 when the thread has no replies. */
+export async function messageThread(
+  token: string,
+  channelId: string,
+  messageId: string,
+): Promise<{ id: string; replyCount: number }> {
   if (!snowflake(channelId) || !snowflake(messageId)) {
-    return '';
+    return { id: '', replyCount: 0 };
   }
   const body = await discordSend(
     token,
     'GET',
     `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
   );
-  if (!body || typeof body.thread !== 'object' || body.thread === null) {
-    return '';
+  if (!body) {
+    return { id: '', replyCount: 0 };
   }
-  return snowflake((body.thread as { id?: unknown }).id);
+  const thread = threadOf(body.thread);
+  return { id: snowflake(thread.id), replyCount: thread.replyCount };
 }
 
 export async function channelGuildId(token: string, channelId: string): Promise<string> {
@@ -1514,6 +1525,68 @@ export async function channelGuildId(token: string, channelId: string): Promise<
   }
   const body = await discordSend(token, 'GET', `/channels/${encodeURIComponent(channelId)}`);
   return body ? snowflake(body.guild_id) : '';
+}
+
+/** One guild search with a user token. `discordCall` always sends a bot token, which Discord refuses here. */
+export async function searchChannelMessages(
+  userToken: string,
+  guildId: string,
+  channelId: string,
+  query: string,
+): Promise<{ ok: true; chips: Chip[] } | { ok: false; detail: string }> {
+  const token = userToken.trim();
+  const guild = snowflake(guildId);
+  const channel = snowflake(channelId);
+  const content = query.trim();
+  if (!token || /[\r\n]/.test(token)) {
+    return { ok: false, detail: 'токен поиска не задан' };
+  }
+  if (!guild || !channel || !content) {
+    return { ok: false, detail: 'Не удалось загрузить сообщения' };
+  }
+  const params = new URLSearchParams();
+  params.set('content', content);
+  params.append('channel_id', channel);
+  params.set('limit', '25');
+  params.set('sort_by', 'timestamp');
+  params.set('sort_order', 'desc');
+  let response: Response;
+  try {
+    response = await fetch(`${API}/guilds/${encodeURIComponent(guild)}/messages/search?${params.toString()}`, {
+      method: 'GET',
+      headers: { Authorization: token },
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch (error) {
+    return { ok: false, detail: thrownDetail(error) };
+  }
+  const text = await response.text();
+  if (!response.ok) {
+    return { ok: false, detail: callDetail(response.status, text) };
+  }
+  let body: unknown;
+  try {
+    body = text ? (JSON.parse(text) as unknown) : undefined;
+  } catch {
+    return { ok: false, detail: 'Discord не принял поиск' };
+  }
+  const chips: Chip[] = [];
+  for (const group of searchGroups(body)) {
+    const hit = Array.isArray(group) ? group[0] : undefined;
+    const chip = asChip(hit);
+    if (chip) {
+      chips.push(chip);
+    }
+  }
+  return { ok: true, chips };
+}
+
+function searchGroups(body: unknown): unknown[] {
+  if (typeof body !== 'object' || body === null) {
+    return [];
+  }
+  const messages = (body as { messages?: unknown }).messages;
+  return Array.isArray(messages) ? messages : [];
 }
 
 export function messageUrl(guildId: string, channelId: string, messageId: string): string {

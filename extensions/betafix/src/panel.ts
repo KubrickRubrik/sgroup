@@ -34,6 +34,7 @@ import {
   listMessages,
   listThreadReplies,
   loadDiscordFace,
+  messageThread,
   messageThreadId,
   messageUrl,
   probeBugMessage,
@@ -50,6 +51,7 @@ import {
   patchThreadNote,
   deleteThreadNote,
   readThreadText,
+  searchChannelMessages,
   startThread,
   taskNote,
   chipFileName,
@@ -67,6 +69,7 @@ import {
 } from './discord';
 import {
   createIssue,
+  deleteIssueFiles,
   epicKeyFromUrl,
   epicOnSite,
   issueMediaId,
@@ -77,7 +80,9 @@ import {
   jiraEmail,
   jiraSite,
   jiraToken,
+  readIssue,
   searchEpics,
+  updateIssue,
   uploadIssueFile,
   writeIssueDescription,
   type JiraAuth,
@@ -85,6 +90,7 @@ import {
   type JiraDescriptionMedia,
   type JiraEpicHit,
   type JiraEpicRef,
+  type JiraIssueDraft,
 } from './jira';
 import { adminSeal } from './seal';
 import { BetaSeal } from './sealPanel';
@@ -117,9 +123,15 @@ import {
 const PUBLISHABLE_KEY = 'betafix.supabaseKey';
 /** Hex sha256 of the publishable key and password. Reopens the session on the next launch. */
 const ADMIN_SEAL = 'betafix.adminSeal';
+/** Discord user token for guild search. Anyone who opens settings on this machine can read it and search as that user. */
+const SEARCH_TOKEN = 'betafix.discordSearchToken';
+const SEARCH_TOKEN_MISSING = 'Нет токена поиска Discord';
+const SEARCH_SECRET = 'Не удалось сохранить токен поиска';
 const JIRA_FIELDS = 'Нужны почта, API-токен и сайт https://…';
 const JIRA_SECRET = 'Не удалось сохранить доступ Jira';
 const JIRA_SITE_EPIC = 'Эпик не с этого сайта Jira';
+const JIRA_SITE_ISSUE = 'Задача не с этого сайта Jira';
+const JIRA_ISSUE_KEY = 'В ссылке нет ключа задачи';
 const JIRA_LEFT = 'Задача в Jira уже создана';
 const WRONG_CREDENTIALS = 'Неверный ключ или пароль';
 const WRONG_PASSWORD = 'Неверный пароль';
@@ -237,6 +249,22 @@ type ViewMessage =
   | { type: 'jiraEpics'; epics: JiraEpicHit[] }
   | { type: 'jiraResult'; accepted: boolean; notice?: string; ticket: number }
   | { type: 'jiraNotice'; notice: string }
+  | {
+      type: 'jiraEdit';
+      ok: true;
+      ticket: number;
+      parentId: string;
+      issueKey: string;
+      issueUrl: string;
+      title: string;
+      issueType: string;
+      epic: JiraEpicHit | null;
+      epics: JiraEpicHit[];
+      media: Chip['media'];
+      files: JiraIssueDraft['files'];
+      parts: JiraIssueDraft['parts'];
+    }
+  | { type: 'jiraEdit'; ok: false; ticket: number; notice: string; fallback?: boolean }
   | { type: 'enabledResult'; id: string; ok: boolean; enabled?: boolean; notice?: string }
   | { type: 'flagResult'; id: string; field: 'release' | 'thanks'; ok: boolean; value?: boolean; notice?: string }
   | { type: 'editResult'; id: string; ok: boolean; notice?: string; chip?: Chip }
@@ -250,6 +278,17 @@ type ViewMessage =
   | { type: 'locks'; locks: string[] }
   | { type: 'profileKey'; error: string }
   | { type: 'refreshing'; active: boolean }
+  | {
+      type: 'searchResult';
+      page: 'bags' | 'fixes';
+      ok: boolean;
+      chips: Chip[];
+      empty: boolean;
+      live: boolean;
+      hasMore: boolean;
+      notice?: string;
+    }
+  | { type: 'searchReset' }
   | {
       type: 'projectEdit';
       creating?: boolean;
@@ -384,6 +423,151 @@ function jiraDocParts(
   return parts;
 }
 
+interface HeldMedia {
+  kind: 'media';
+  host: 'discord' | 'jira';
+  url: string;
+  attachmentId: string;
+  mediaId: string;
+  name: string;
+  video: boolean;
+  width: number;
+  height: number;
+}
+
+function heldPartsOf(
+  value: unknown,
+  allowed: Map<string, Chip['media'][number]>,
+): Array<{ kind: 'text'; text: string } | HeldMedia> | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const parts: Array<{ kind: 'text'; text: string } | HeldMedia> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const row = item as { kind?: unknown; text?: unknown };
+    if (row.kind === 'text' && typeof row.text === 'string') {
+      parts.push({ kind: 'text', text: row.text });
+    } else if (row.kind === 'media') {
+      const media = heldMedia(item, allowed);
+      if (media) {
+        parts.push(media);
+      }
+    }
+    if (parts.length >= 80) {
+      break;
+    }
+  }
+  return parts;
+}
+
+function heldList(value: unknown, allowed: Map<string, Chip['media'][number]>): HeldMedia[] {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const items: HeldMedia[] = [];
+  for (const item of value) {
+    const media = heldMedia(item, allowed);
+    if (media) {
+      items.push(media);
+    }
+    if (items.length >= 80) {
+      break;
+    }
+  }
+  return items;
+}
+
+function heldMedia(value: unknown, allowed: Map<string, Chip['media'][number]>): HeldMedia | undefined {
+  if (!value || typeof value !== 'object') {
+    return undefined;
+  }
+  const row = value as {
+    host?: unknown;
+    url?: unknown;
+    attachmentId?: unknown;
+    mediaId?: unknown;
+    name?: unknown;
+    video?: unknown;
+    width?: unknown;
+    height?: unknown;
+  };
+  const name = typeof row.name === 'string' ? row.name.replace(/[\r\n]/g, ' ').trim().slice(0, 200) : '';
+  const mediaId =
+    typeof row.mediaId === 'string' &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.mediaId.trim())
+      ? row.mediaId.trim()
+      : '';
+  const attachmentId = typeof row.attachmentId === 'string' && /^\d+$/.test(row.attachmentId.trim()) ? row.attachmentId.trim() : '';
+  const width = typeof row.width === 'number' && row.width > 0 && row.width <= 4000 ? Math.round(row.width) : 150;
+  const height = typeof row.height === 'number' && row.height > 0 && row.height <= 4000 ? Math.round(row.height) : 150;
+  if (row.host === 'discord' && typeof row.url === 'string') {
+    const media = allowed.get(chipMediaKey(row.url));
+    if (!media) {
+      return undefined;
+    }
+    return {
+      kind: 'media',
+      host: 'discord',
+      url: media.url,
+      attachmentId: '',
+      mediaId: '',
+      name: name || chipFileName(media.url, media.kind),
+      video: media.kind === 'video',
+      width,
+      height,
+    };
+  }
+  if (row.host === 'jira' && (attachmentId || mediaId)) {
+    return {
+      kind: 'media',
+      host: 'jira',
+      url: '',
+      attachmentId,
+      mediaId,
+      name: name || attachmentId || 'file',
+      video: row.video === true,
+      width,
+      height,
+    };
+  }
+  return undefined;
+}
+
+function heldDrop(value: unknown): Array<{ id: string; name: string }> {
+  if (!Array.isArray(value)) {
+    return [];
+  }
+  const drops: Array<{ id: string; name: string }> = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') {
+      continue;
+    }
+    const row = item as { attachmentId?: unknown; name?: unknown };
+    const id = typeof row.attachmentId === 'string' ? row.attachmentId.trim() : '';
+    if (!/^\d+$/.test(id)) {
+      continue;
+    }
+    const name = typeof row.name === 'string' ? row.name.replace(/[\r\n]/g, ' ').trim().slice(0, 200) : '';
+    drops.push({ id, name: name || id });
+    if (drops.length >= 40) {
+      break;
+    }
+  }
+  return drops;
+}
+
+function jiraDropNotice(names: string[]): string {
+  const unique = [...new Set(names.filter(Boolean))];
+  if (unique.length === 0) {
+    return '';
+  }
+  const line = `Не снялись: ${unique.join(', ')}`;
+  return line.length > 400 ? `${line.slice(0, 399)}…` : line;
+}
+
 function jiraFileNotice(missed: string[], inline: string[]): string {
   const missedNames = [...new Set(missed.filter(Boolean))];
   const inlineNames = [...new Set(inline.filter(Boolean))];
@@ -431,6 +615,9 @@ class BetaSession implements vscode.Disposable {
   private fixHasMore = false;
   private fixNewest = '';
   private fixView?: Extract<ViewMessage, { type: 'fixChips' }>;
+  private searchHold = { bags: false, fixes: false };
+  private searchSnap: { bags: Chip[] | null; fixes: Chip[] | null } = { bags: null, fixes: null };
+  private searchGen = { bags: 0, fixes: 0 };
   private pollGeneration = 0;
   private pollingBags = false;
   private pollingFixes = false;
@@ -455,6 +642,8 @@ class BetaSession implements vscode.Disposable {
   private profiles: Record<string, ProfilePrefs> = {};
   private hooks: Record<string, DiscordHook> = {};
   private jiraEpics: JiraEpicRef[] = [];
+  /** Edit that is waiting for Jira access. Create clears it. */
+  private jiraResume: { parentId: string; url: string; ticket: number } | null = null;
   private prefs: ProfilePrefs = defaultPrefs();
   private deliveryNotice = '';
   private faceDetail = '';
@@ -714,6 +903,14 @@ class BetaSession implements vscode.Disposable {
       await this.refreshPages();
       return;
     }
+    if (row.type === 'searchChannel' && (row.page === 'bags' || row.page === 'fixes') && typeof row.query === 'string') {
+      await this.searchPage(row.page, row.query, row.errors === true, row.ideas !== false);
+      return;
+    }
+    if (row.type === 'searchClose' && (row.page === 'bags' || row.page === 'fixes')) {
+      await this.closeSearch(row.page, row.ran === true);
+      return;
+    }
     if (row.type === 'syncScan') {
       this.syncTicket = typeof row.ticket === 'number' && Number.isSafeInteger(row.ticket) ? row.ticket : 0;
       await this.syncScan(typeof row.code === 'string' ? row.code : '', typeof row.fixIds === 'string' ? row.fixIds : '');
@@ -765,6 +962,10 @@ class BetaSession implements vscode.Disposable {
       await this.openJiraCreate(row.parentId);
       return;
     }
+    if (row.type === 'openJiraEdit' && typeof row.parentId === 'string' && typeof row.url === 'string') {
+      await this.openJiraEdit(row.parentId, row.url, typeof row.ticket === 'number' ? row.ticket : 0);
+      return;
+    }
     if (
       row.type === 'saveJiraAuth' &&
       typeof row.parentId === 'string' &&
@@ -803,6 +1004,28 @@ class BetaSession implements vscode.Disposable {
         typeof row.ticket === 'number' ? row.ticket : 0,
         row.parts,
         row.attach,
+      );
+      return;
+    }
+    if (
+      row.type === 'updateJiraIssue' &&
+      typeof row.parentId === 'string' &&
+      typeof row.issueUrl === 'string' &&
+      typeof row.url === 'string' &&
+      typeof row.title === 'string' &&
+      typeof row.body === 'string'
+    ) {
+      await this.updateJiraIssue(
+        row.parentId,
+        row.issueUrl,
+        row.url,
+        row.title,
+        row.body,
+        typeof row.issueType === 'string' ? row.issueType : '',
+        typeof row.ticket === 'number' ? row.ticket : 0,
+        row.parts,
+        row.attach,
+        row.drop,
       );
       return;
     }
@@ -1978,13 +2201,42 @@ class BetaSession implements vscode.Disposable {
         (url) => {
           this.chain = this.chain.then(() => this.forgetJiraEpic(url)).catch(() => undefined);
         },
+        (token) => {
+          this.chain = this.chain.then(() => this.saveSearchToken(token)).catch(() => undefined);
+        },
       );
     }
     const jira = await this.jiraSettingsView();
+    const searchToken = await this.readSearchToken();
     if (this.disposed) {
       return;
     }
+    this.settings.setSearchToken(searchToken);
     this.settings.open(this.prefs, jira);
+  }
+
+  private async readSearchToken(): Promise<string> {
+    try {
+      return ((await this.secrets.get(SEARCH_TOKEN)) ?? '').trim();
+    } catch {
+      return '';
+    }
+  }
+
+  private async saveSearchToken(token: string): Promise<void> {
+    const next = token.replace(/[\r\n]/g, '').trim();
+    try {
+      if (next) {
+        await this.secrets.store(SEARCH_TOKEN, next);
+      } else {
+        await this.secrets.delete(SEARCH_TOKEN);
+      }
+    } catch {
+      const stored = await this.readSearchToken();
+      this.settings?.setSearchToken(stored, SEARCH_SECRET);
+      return;
+    }
+    this.settings?.setSearchToken(next);
   }
 
   private async refreshAdmins(): Promise<void> {
@@ -2000,10 +2252,16 @@ class BetaSession implements vscode.Disposable {
     this.admins = rows;
   }
 
-  private async reloadChannel(): Promise<void> {
+  private async reloadChannel(options?: { keepSearch?: boolean; only?: 'bags' | 'fixes' }): Promise<void> {
     const session = this.session;
     if (!session) {
       return;
+    }
+    const only = options?.only;
+    const keepBags = (options?.keepSearch === true && this.searchHold.bags) || only === 'fixes';
+    const keepFixes = (options?.keepSearch === true && this.searchHold.fixes) || only === 'bags';
+    if (!options?.keepSearch && !only) {
+      this.dropSearch();
     }
     const project = pickProject(session.projects, this.prefs.activeProjectId);
     this.prefs = { ...clonePrefs(this.prefs), activeProjectId: project?.id ?? null };
@@ -2028,38 +2286,48 @@ class BetaSession implements vscode.Disposable {
     this.guildId = '';
     this.token = project.token;
     this.seal?.setProjectReady(true);
-    this.resetFixes();
-    this.postFix([], 'replace', false);
-    await this.ensureFace();
-    this.threads.clear();
-    this.opening.clear();
-    this.loadingReplies.clear();
-    this.chips = [];
-    this.hasMore = false;
-    this.fetchOldest = '';
-    this.fetchNewest = '';
-    this.postShell();
-    this.post({ type: 'status', text: '', spin: true });
-    const page = await this.pullVisible(this.sortOldest ? { after: '0' } : undefined);
-    if (this.disposed || generation !== this.pollGeneration) {
-      return;
+    if (!keepFixes) {
+      this.resetFixes();
+      this.postFix([], 'replace', false);
     }
-    const askDiscord = !page.ok && discordUnauthorized(page.detail) && this.managesProject(project.id);
-    if (!page.ok) {
-      this.post({ type: 'status', text: askDiscord ? NO_DATA : dataError(page.detail) });
-    } else {
+    await this.ensureFace();
+    let askDiscord = false;
+    if (!keepBags) {
       this.threads.clear();
       this.opening.clear();
       this.loadingReplies.clear();
-      this.chips = page.chips;
-      this.hasMore = page.hasMore;
-      if (page.chips.length === 0) {
-        this.post({ type: 'status', text: NO_DATA });
-      } else {
-        this.post({ type: 'chips', chips: this.chips, mode: 'replace', hasMore: page.hasMore });
+      this.chips = [];
+      this.hasMore = false;
+      this.fetchOldest = '';
+      this.fetchNewest = '';
+      this.postShell();
+      this.post({ type: 'status', text: '', spin: true });
+      const page = await this.pullVisible(this.sortOldest ? { after: '0' } : undefined);
+      if (this.disposed || generation !== this.pollGeneration) {
+        return;
       }
+      askDiscord = !page.ok && discordUnauthorized(page.detail) && this.managesProject(project.id);
+      if (!page.ok) {
+        this.post({ type: 'status', text: askDiscord ? NO_DATA : dataError(page.detail) });
+      } else {
+        this.threads.clear();
+        this.opening.clear();
+        this.loadingReplies.clear();
+        this.chips = page.chips;
+        this.hasMore = page.hasMore;
+        if (page.chips.length === 0) {
+          this.post({ type: 'status', text: NO_DATA });
+        } else {
+          this.post({ type: 'chips', chips: this.chips, mode: 'replace', hasMore: page.hasMore });
+        }
+      }
+    } else {
+      this.postShell();
     }
-    const fixesAsk = await this.loadFixes(generation);
+    let fixesAsk = false;
+    if (!keepFixes) {
+      fixesAsk = await this.loadFixes(generation);
+    }
     if (this.disposed || generation !== this.pollGeneration) {
       return;
     }
@@ -2068,6 +2336,195 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     this.armPollTimers();
+  }
+
+  private dropSearch(): void {
+    this.searchHold.bags = false;
+    this.searchHold.fixes = false;
+    this.searchSnap.bags = null;
+    this.searchSnap.fixes = null;
+    this.searchGen.bags += 1;
+    this.searchGen.fixes += 1;
+    this.post({ type: 'searchReset' });
+  }
+
+  private async searchPage(
+    page: 'bags' | 'fixes',
+    query: string,
+    errors: boolean,
+    ideas: boolean,
+  ): Promise<void> {
+    const text = query.trim();
+    if (!text) {
+      return;
+    }
+    this.searchGen[page] += 1;
+    const generation = this.searchGen[page];
+    this.searchHold[page] = true;
+    const userToken = await this.readSearchToken();
+    if (this.disposed || generation !== this.searchGen[page]) {
+      return;
+    }
+    if (!userToken) {
+      this.failSearch(page, generation, SEARCH_TOKEN_MISSING);
+      return;
+    }
+    const channelId = page === 'fixes' ? this.fixChannelId : this.channelId;
+    if (!this.token || !channelId) {
+      this.failSearch(page, generation, DISCORD_ERROR);
+      return;
+    }
+    const guild = await this.lookupGuild(channelId);
+    if (this.disposed || generation !== this.searchGen[page]) {
+      return;
+    }
+    if (!guild) {
+      this.failSearch(page, generation, DISCORD_ERROR);
+      return;
+    }
+    const found = await searchChannelMessages(userToken, guild, channelId, text);
+    if (this.disposed || generation !== this.searchGen[page]) {
+      return;
+    }
+    if (!found.ok) {
+      this.failSearch(page, generation, found.detail || DISCORD_ERROR);
+      return;
+    }
+    const matched = found.chips
+      .map((chip) => this.paintChip(chip))
+      .filter((chip) => this.keepSearchChip(chip, page, text, errors, ideas))
+      .reverse();
+    const chips = await this.attachSearchThreads(page, generation, channelId, matched);
+    if (!chips) {
+      return;
+    }
+    this.searchSnap[page] = chips;
+    this.searchHold[page] = true;
+    this.post({
+      type: 'searchResult',
+      page,
+      ok: true,
+      chips,
+      empty: chips.length === 0,
+      live: false,
+      hasMore: false,
+    });
+  }
+
+  private failSearch(page: 'bags' | 'fixes', generation: number, notice: string): void {
+    if (this.disposed || generation !== this.searchGen[page]) {
+      return;
+    }
+    const snap = this.searchSnap[page];
+    if (snap) {
+      this.searchHold[page] = true;
+      this.post({
+        type: 'searchResult',
+        page,
+        ok: false,
+        notice,
+        chips: snap,
+        empty: snap.length === 0,
+        live: false,
+        hasMore: false,
+      });
+      return;
+    }
+    this.searchHold[page] = false;
+    const chips = page === 'fixes' ? this.fixChips : this.chips;
+    this.post({
+      type: 'searchResult',
+      page,
+      ok: false,
+      notice,
+      chips,
+      empty: false,
+      live: true,
+      hasMore: page === 'fixes' ? this.fixHasMore : this.hasMore,
+    });
+  }
+
+  /** Search hits omit the thread often enough that the chevron never appears. Read it from the message. */
+  private async attachSearchThreads(
+    page: 'bags' | 'fixes',
+    generation: number,
+    channelId: string,
+    chips: Chip[],
+  ): Promise<Chip[] | undefined> {
+    const next: Chip[] = [];
+    for (const chip of chips) {
+      if (this.disposed || generation !== this.searchGen[page]) {
+        return undefined;
+      }
+      if ((chip.threadId && chip.replyCount > 0) || !this.token) {
+        next.push(chip);
+        continue;
+      }
+      const thread = await messageThread(this.token, channelId, chip.id);
+      if (this.disposed || generation !== this.searchGen[page]) {
+        return undefined;
+      }
+      if (!thread.id) {
+        next.push(chip);
+        continue;
+      }
+      next.push({ ...chip, threadId: thread.id, replyCount: thread.replyCount });
+    }
+    return next;
+  }
+
+  /** Chip on the open search page, then the live channel lists. */
+  private chipById(id: string): Chip | undefined {
+    if (this.searchHold.bags) {
+      const hit = this.searchSnap.bags?.find((item) => item.id === id);
+      if (hit) {
+        return hit;
+      }
+    }
+    if (this.searchHold.fixes) {
+      const hit = this.searchSnap.fixes?.find((item) => item.id === id);
+      if (hit) {
+        return hit;
+      }
+    }
+    return this.chips.find((item) => item.id === id) ?? this.fixChips.find((item) => item.id === id);
+  }
+
+  private keepSearchChip(
+    chip: Chip,
+    page: 'bags' | 'fixes',
+    query: string,
+    errors: boolean,
+    ideas: boolean,
+  ): boolean {
+    const needle = query.trim().toLowerCase();
+    if (!needle) {
+      return false;
+    }
+    if (page === 'fixes') {
+      const dialog = chip.release?.dialog ?? '';
+      return (
+        chip.release !== undefined &&
+        (chip.text.toLowerCase().includes(needle) || dialog.toLowerCase().includes(needle))
+      );
+    }
+    if (chip.tone === 'error') {
+      return errors && chip.quote.toLowerCase().includes(needle);
+    }
+    if (chip.tone === 'idea') {
+      return ideas && chip.quote.toLowerCase().includes(needle);
+    }
+    return false;
+  }
+
+  private async closeSearch(page: 'bags' | 'fixes', ran: boolean): Promise<void> {
+    if (!ran) {
+      return;
+    }
+    this.searchHold[page] = false;
+    this.searchSnap[page] = null;
+    this.searchGen[page] += 1;
+    await this.reloadChannel({ only: page });
   }
 
   private async loadFixes(generation: number): Promise<boolean> {
@@ -2138,7 +2595,7 @@ class BetaSession implements vscode.Disposable {
     }
     this.post({ type: 'refreshing', active: true });
     try {
-      await this.reloadChannel();
+      await this.reloadChannel({ keepSearch: true });
     } finally {
       if (!this.disposed) {
         this.post({ type: 'refreshing', active: false });
@@ -2151,6 +2608,7 @@ class BetaSession implements vscode.Disposable {
     // the loaded page sit above it. That edge grows only when the user scrolls.
     // The interval appends at the bottom, and only messages newer than the live head.
     if (
+      this.searchHold.bags ||
       this.sortOldest ||
       this.pollingBags ||
       this.loadingOlder ||
@@ -2194,7 +2652,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async pollFixes(): Promise<void> {
-    if (this.pollingFixes || !this.token || !this.fixChannelId) {
+    if (this.searchHold.fixes || this.pollingFixes || !this.token || !this.fixChannelId) {
       return;
     }
     const generation = this.pollGeneration;
@@ -2318,7 +2776,7 @@ class BetaSession implements vscode.Disposable {
   private async toggleSort(): Promise<void> {
     this.sortOldest = !this.sortOldest;
     this.postShell();
-    await this.reloadChannel();
+    await this.reloadChannel({ keepSearch: true });
   }
 
   private async applyFilters(
@@ -2347,7 +2805,7 @@ class BetaSession implements vscode.Disposable {
     this.onlyWithoutFix = onlyWithoutFix;
     this.postShell();
     if (changed) {
-      await this.reloadChannel();
+      await this.reloadChannel({ keepSearch: true });
     }
   }
 
@@ -2480,6 +2938,10 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async loadOlder(): Promise<void> {
+    if (this.searchHold.bags) {
+      this.post({ type: 'idle' });
+      return;
+    }
     if (this.loadingOlder) {
       return;
     }
@@ -2524,7 +2986,7 @@ class BetaSession implements vscode.Disposable {
       this.post({ type: 'threadIdle', id });
       return;
     }
-    const chip = this.chips.find((item) => item.id === id);
+    const chip = this.chipById(id);
     if (!chip?.threadId || chip.replyCount <= 0 || !this.token) {
       this.post({ type: 'threadIdle', id });
       return;
@@ -2546,7 +3008,7 @@ class BetaSession implements vscode.Disposable {
     this.opening.add(id);
     try {
       const page = await listThreadReplies(this.token, chip.threadId);
-      if (this.disposed || !this.chips.some((item) => item.id === id)) {
+      if (this.disposed || !this.chipById(id)) {
         return;
       }
       if (!page.ok) {
@@ -2573,7 +3035,7 @@ class BetaSession implements vscode.Disposable {
     if (this.loadingReplies.has(id)) {
       return;
     }
-    const chip = this.chips.find((item) => item.id === id);
+    const chip = this.chipById(id);
     const state = this.threads.get(id);
     const oldest = state?.replies[0]?.id;
     if (!chip?.threadId || !state?.hasMore || !oldest || !this.token) {
@@ -2583,7 +3045,7 @@ class BetaSession implements vscode.Disposable {
     this.loadingReplies.add(id);
     try {
       const page = await listThreadReplies(this.token, chip.threadId, oldest);
-      if (this.disposed || !this.chips.some((item) => item.id === id)) {
+      if (this.disposed || !this.chipById(id)) {
         return;
       }
       const current = this.threads.get(id);
@@ -2639,7 +3101,7 @@ class BetaSession implements vscode.Disposable {
       return;
     }
     const requested = uniqueIds(targetIds);
-    const ids = requested.filter((id) => this.chips.some((chip) => chip.id === id));
+    const ids = requested.filter((id) => this.chipById(id));
     if (requested.length > 0 && ids.length === 0) {
       this.post({ type: 'sendResult', accepted: true, notice: SEND_ERROR });
       return;
@@ -3208,7 +3670,7 @@ class BetaSession implements vscode.Disposable {
 
   private plainTalk(ids: string[]): boolean {
     return ids.some((id) => {
-      const chip = this.chips.find((item) => item.id === id);
+      const chip = this.chipById(id);
       return chip?.tone === 'talk' && !isBetaFixText(chip.text);
     });
   }
@@ -3224,7 +3686,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async parentHasReleaseFix(id: string): Promise<'yes' | 'no' | 'error'> {
-    const chip = this.chips.find((item) => item.id === id);
+    const chip = this.chipById(id);
     if (!chip || !this.token) {
       this.noteDelivery('нет сообщения или токена');
       return 'error';
@@ -3269,7 +3731,7 @@ class BetaSession implements vscode.Disposable {
     const categories: Array<'error' | 'idea' | 'talk'> = [];
     const seen = new Set<string>();
     for (const id of ids) {
-      const tone = this.chips.find((chip) => chip.id === id)?.tone;
+      const tone = this.chipById(id)?.tone;
       if ((tone !== 'error' && tone !== 'idea' && tone !== 'talk') || seen.has(tone)) {
         continue;
       }
@@ -3285,7 +3747,7 @@ class BetaSession implements vscode.Disposable {
     }
     const reports: string[] = [];
     for (const id of ids) {
-      const chip = this.chips.find((item) => item.id === id);
+      const chip = this.chipById(id);
       const recordId = chip?.recordId.trim() ?? '';
       if (!REPORT_UUID.test(recordId)) {
         return undefined;
@@ -3643,6 +4105,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async openJiraCreate(parentId: string): Promise<void> {
+    this.jiraResume = null;
     if (!this.canWriteTask()) {
       this.post({ type: 'jiraCreate', ok: false, notice: TASK_DENIED });
       return;
@@ -3674,9 +4137,16 @@ class BetaSession implements vscode.Disposable {
     if (!nextEmail || !nextToken || !nextSite) {
       if (parentId) {
         this.post({ type: 'jiraAuthResult', ok: false, notice: JIRA_FIELDS });
-      } else {
-        await this.pushSettingsJira(JIRA_FIELDS);
+        return;
       }
+      const draft = {
+        email: email.trim(),
+        token: token.trim(),
+        site: site.trim(),
+        epics: this.jiraEpicViews(),
+      };
+      const filled = Boolean(draft.email && draft.token && draft.site);
+      this.settings?.setJira(draft, filled ? JIRA_FIELDS : '');
       return;
     }
     try {
@@ -3698,12 +4168,77 @@ class BetaSession implements vscode.Disposable {
       await this.pushSettingsJira();
       return;
     }
+    const resume = this.jiraResume;
+    if (resume && resume.parentId === parentId) {
+      this.jiraResume = null;
+      await this.openJiraEdit(resume.parentId, resume.url, resume.ticket);
+      return;
+    }
     const chip = this.taskParent(parentId);
     if (!chip || !this.canWriteTask()) {
       this.post({ type: 'jiraCreate', ok: false, notice: SEND_REFUSED });
       return;
     }
     this.post(this.jiraCreateMessage(chip));
+  }
+
+  private async openJiraEdit(parentId: string, url: string, ticket: number): Promise<void> {
+    const safeTicket = Number.isSafeInteger(ticket) ? ticket : 0;
+    if (!this.canWriteTask()) {
+      this.post({ type: 'jiraEdit', ok: false, ticket: safeTicket, notice: TASK_DENIED });
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip) {
+      this.post({ type: 'jiraEdit', ok: false, ticket: safeTicket, notice: SEND_REFUSED });
+      return;
+    }
+    const auth = await this.readJiraAuth();
+    if (this.disposed) {
+      return;
+    }
+    if (!auth) {
+      this.jiraResume = { parentId, url, ticket: safeTicket };
+      const fields = await this.readJiraFields();
+      if (this.disposed) {
+        return;
+      }
+      this.post({ type: 'jiraAuth', parentId, ...fields });
+      return;
+    }
+    const loaded = await readIssue(auth, url);
+    if (this.disposed) {
+      return;
+    }
+    if (!loaded.ok) {
+      this.post({
+        type: 'jiraEdit',
+        ok: false,
+        ticket: safeTicket,
+        notice: loaded.foreign ? (epicKeyFromUrl(url) ? JIRA_SITE_ISSUE : JIRA_ISSUE_KEY) : loaded.detail,
+        fallback: loaded.foreign,
+      });
+      return;
+    }
+    const epics = this.jiraEpicViews();
+    if (loaded.issue.epic && !epics.some((item) => item.url === loaded.issue.epic?.url)) {
+      epics.unshift(loaded.issue.epic);
+    }
+    this.post({
+      type: 'jiraEdit',
+      ok: true,
+      ticket: safeTicket,
+      parentId: chip.id,
+      issueKey: loaded.issue.key,
+      issueUrl: loaded.issue.url,
+      title: loaded.issue.summary,
+      issueType: loaded.issue.issueType,
+      epic: loaded.issue.epic,
+      epics,
+      media: chip.media,
+      files: loaded.issue.files,
+      parts: loaded.issue.parts,
+    });
   }
 
   private jiraCreateMessage(chip: Chip): ViewMessage {
@@ -3861,6 +4396,213 @@ class BetaSession implements vscode.Disposable {
     this.jiraResult(ticket, true, filesNotice || undefined);
   }
 
+  private async updateJiraIssue(
+    parentId: string,
+    issueUrl: string,
+    epicUrl: string,
+    title: string,
+    body: string,
+    issueType: string,
+    ticket: number,
+    parts: unknown,
+    attach: unknown,
+    drop: unknown,
+  ): Promise<void> {
+    if (!this.canWriteTask()) {
+      this.jiraResult(ticket, false, TASK_DENIED);
+      return;
+    }
+    const chip = this.taskParent(parentId);
+    if (!chip) {
+      this.jiraResult(ticket, false, SEND_REFUSED);
+      return;
+    }
+    const auth = await this.readJiraAuth();
+    if (this.disposed) {
+      return;
+    }
+    const issueKey = epicKeyFromUrl(issueUrl);
+    let origin = '';
+    try {
+      origin = new URL(issueUrl).origin;
+    } catch {
+      origin = '';
+    }
+    const epic = auth ? epicOnSite(auth.site, 'эпик', epicUrl) : undefined;
+    if (!auth || !issueKey || origin !== auth.site || !epic) {
+      this.jiraResult(
+        ticket,
+        false,
+        !auth ? JIRA_FIELDS : !issueKey || origin !== auth.site ? JIRA_SITE_ISSUE : JIRA_SITE_EPIC,
+      );
+      return;
+    }
+    const allowed = new Map(chip.media.map((item) => [chipMediaKey(item.url), item]));
+    const heldParts = heldPartsOf(parts, allowed) ?? [{ kind: 'text' as const, text: body }];
+    const heldAttach = heldList(attach, allowed);
+    const dropped = heldDrop(drop);
+    const keep = new Set<string>();
+    for (const part of heldParts) {
+      if (part.kind === 'media' && part.attachmentId) {
+        keep.add(part.attachmentId);
+      }
+    }
+    for (const item of heldAttach) {
+      if (item.attachmentId) {
+        keep.add(item.attachmentId);
+      }
+    }
+    const wanted: Chip['media'] = [];
+    const seen = new Set<string>();
+    const consider = (file: HeldMedia): void => {
+      if (file.host !== 'discord') {
+        return;
+      }
+      const key = chipMediaKey(file.url);
+      const media = key ? allowed.get(key) : undefined;
+      if (!key || !media || seen.has(key)) {
+        return;
+      }
+      seen.add(key);
+      wanted.push(media);
+    };
+    for (const part of heldParts) {
+      if (part.kind === 'media') {
+        consider(part);
+      }
+    }
+    for (const item of heldAttach) {
+      consider(item);
+    }
+    const labels = new Map(wanted.map((item) => [chipMediaKey(item.url), chipFileName(item.url, item.kind)]));
+    const missed: string[] = [];
+    const uploaded = new Map<string, { id: string; name: string; video: boolean }>();
+    if (wanted.length > 0 && this.token && this.channelId) {
+      const downloaded = await readChipFiles(
+        this.token,
+        this.channelId,
+        chip.id,
+        wanted.map((item) => item.url),
+      );
+      if (this.disposed) {
+        return;
+      }
+      const byKey = new Map<string, ChipFile>(downloaded.map((file) => [file.key, file]));
+      for (const media of wanted) {
+        const key = chipMediaKey(media.url);
+        const file = byKey.get(key);
+        if (!file) {
+          missed.push(labels.get(key) ?? chipFileName(media.url, media.kind));
+          continue;
+        }
+        const stored = await uploadIssueFile(auth, issueKey, file);
+        if (this.disposed) {
+          return;
+        }
+        if (!stored.ok) {
+          missed.push(file.name);
+          continue;
+        }
+        uploaded.set(key, { id: stored.id, name: file.name, video: file.kind === 'video' });
+      }
+    } else if (wanted.length > 0) {
+      for (const item of wanted) {
+        missed.push(labels.get(chipMediaKey(item.url)) ?? chipFileName(item.url, item.kind));
+      }
+    }
+    const inlineMissed: string[] = [];
+    const blocks: Array<JiraDescriptionBlock | JiraDescriptionMedia> = [];
+    for (const part of heldParts) {
+      if (part.kind === 'text') {
+        blocks.push(part);
+        continue;
+      }
+      const resolved = await this.resolveHeldMedia(auth, part, uploaded);
+      if (this.disposed) {
+        return;
+      }
+      if (!resolved) {
+        inlineMissed.push(part.name || 'file');
+        continue;
+      }
+      blocks.push(resolved);
+    }
+    const named = this.jiraEpics.find((item) => item.url === epic.url);
+    const epicRef = named ?? epic;
+    let wrote = await updateIssue(auth, issueKey, epicRef, title, blocks, issueType);
+    if (this.disposed) {
+      return;
+    }
+    if (!wrote.ok) {
+      const mediaBlocks = blocks.filter((block): block is JiraDescriptionMedia => block.kind === 'media');
+      const videos = mediaBlocks.filter((block) => block.video);
+      const rest = blocks.filter((block) => block.kind !== 'media' || !block.video);
+      const restUseful = rest.some((block) => (block.kind === 'text' ? block.text.trim() : Boolean(block.id)));
+      if (videos.length > 0 && restUseful) {
+        const again = await updateIssue(auth, issueKey, epicRef, title, rest, issueType);
+        if (this.disposed) {
+          return;
+        }
+        wrote = again;
+        if (again.ok) {
+          inlineMissed.push(...videos.map((block) => block.name));
+        }
+      }
+    }
+    if (!wrote.ok) {
+      this.jiraResult(ticket, false, this.withFileNotice(wrote.detail, jiraFileNotice(missed, inlineMissed)));
+      return;
+    }
+    const failed = await deleteIssueFiles(
+      auth,
+      issueKey,
+      dropped.filter((item) => !keep.has(item.id)).map((item) => item.id),
+    );
+    if (this.disposed) {
+      return;
+    }
+    const dropNames = failed.map((id) => dropped.find((item) => item.id === id)?.name || id);
+    const filesNotice = [jiraFileNotice(missed, inlineMissed), jiraDropNotice(dropNames)].filter(Boolean).join('. ');
+    this.jiraResult(ticket, true, filesNotice || undefined);
+  }
+
+  private async resolveHeldMedia(
+    auth: JiraAuth,
+    part: HeldMedia,
+    uploaded: Map<string, { id: string; name: string; video: boolean }>,
+  ): Promise<JiraDescriptionMedia | undefined> {
+    if (part.host === 'discord') {
+      const stored = uploaded.get(chipMediaKey(part.url));
+      if (!stored) {
+        return undefined;
+      }
+      const mediaId = await issueMediaId(auth, stored.id);
+      if (!mediaId) {
+        return undefined;
+      }
+      return {
+        kind: 'media',
+        id: mediaId,
+        name: stored.name,
+        video: stored.video,
+        width: part.width,
+        height: part.height,
+      };
+    }
+    const mediaId = part.mediaId || (part.attachmentId ? await issueMediaId(auth, part.attachmentId) : '');
+    if (!mediaId) {
+      return undefined;
+    }
+    return {
+      kind: 'media',
+      id: mediaId,
+      name: part.name || 'file',
+      video: part.video,
+      width: part.width,
+      height: part.height,
+    };
+  }
+
   private withFileNotice(notice: string, filesNotice: string): string {
     if (!filesNotice) {
       return notice;
@@ -3970,7 +4712,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private taskParent(parentId: string): Chip | undefined {
-    const chip = this.chips.find((item) => item.id === parentId);
+    const chip = this.chipById(parentId);
     if (!chip || (chip.tone !== 'error' && chip.tone !== 'idea')) {
       return undefined;
     }
@@ -4139,7 +4881,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async postIntoThread(id: string, content: string): Promise<boolean> {
-    const chip = this.chips.find((item) => item.id === id);
+    const chip = this.chipById(id);
     if (!chip || !this.token || !this.channelId) {
       return false;
     }
@@ -4165,14 +4907,14 @@ class BetaSession implements vscode.Disposable {
   }
 
   private async refreshThread(id: string): Promise<boolean> {
-    const chip = this.chips.find((item) => item.id === id);
+    const chip = this.chipById(id);
     if (!chip?.threadId || !this.token) {
       this.noteDelivery('чтение ответов — ветка не найдена');
       return false;
     }
     this.threads.delete(id);
     const page = await listThreadReplies(this.token, chip.threadId);
-    if (this.disposed || !this.chips.some((item) => item.id === id)) {
+    if (this.disposed || !this.chipById(id)) {
       return false;
     }
     if (!page.ok) {
@@ -4351,6 +5093,7 @@ class BetaSession implements vscode.Disposable {
   }
 
   private clearChannel(): void {
+    this.dropSearch();
     this.pollGeneration += 1;
     this.clearPollTimers();
     this.channelId = '';
@@ -4554,7 +5297,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     "default-src 'none'",
     `style-src ${webview.cspSource}`,
     `script-src ${webview.cspSource}`,
-    `img-src ${webview.cspSource} https://cdn.discordapp.com https://*.discordapp.com https://*.discordapp.net`,
+    `img-src ${webview.cspSource} data: https://cdn.discordapp.com https://*.discordapp.com https://*.discordapp.net`,
     `media-src https://cdn.discordapp.com https://*.discordapp.com https://*.discordapp.net`,
   ].join('; ');
   return `<!DOCTYPE html>
@@ -4635,6 +5378,17 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
       <button id="page-sync" class="history-btn" type="button" title="Синхронизация Discord" aria-label="Синхронизация Discord" disabled>${icon(RECORD_MAIL)}</button>
     </div>
     <div class="bf-filters">
+      <button id="search-open" class="history-btn" type="button" title="Поиск" aria-label="Поиск" aria-expanded="false"><span class="scale-ico scale-ico-search"></span></button>
+      <div id="search-box" class="bf-search" hidden>
+        <div class="bf-search-field">
+          <input id="search-input" type="text" spellcheck="false" autocomplete="off" aria-label="Поиск" />
+          <span id="search-chips" class="bf-search-chips">
+            <button id="search-error" class="bf-search-chip is-error" type="button" aria-pressed="true" title="Ошибка" aria-label="Ошибка"></button>
+            <button id="search-idea" class="bf-search-chip is-idea" type="button" aria-pressed="true" title="Предложение" aria-label="Предложение"></button>
+          </span>
+        </div>
+        <button id="search-close" class="history-btn" type="button" title="Закрыть поиск" aria-label="Закрыть поиск"><span class="scale-ico scale-ico-search-close"></span></button>
+      </div>
       <button id="sort-order" class="history-btn" type="button" aria-pressed="false" title="Сначала старые" aria-label="Сначала старые"><span class="scale-ico scale-ico-sort"></span></button>
       <button id="filter-android" class="history-btn review-filter os-filter" type="button" aria-pressed="true" aria-label="Android"></button>
       <button id="filter-ios" class="history-btn review-filter os-filter" type="button" aria-pressed="true" aria-label="iOS"></button>
@@ -4823,35 +5577,48 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     <div id="bf-jira-create-bar" class="bf-overlay" hidden><div id="bf-jira-create-thumb" class="bf-overlay-thumb"></div></div>
     <form id="bf-jira-create-card" class="bf-jira-create">
       <div class="bf-jira-head">
-        <p class="bf-jira-title">Задача в эпик</p>
+        <p id="bf-jira-create-title" class="bf-jira-title">Задача в эпик</p>
         <button id="bf-jira-close" class="bf-jira-close" type="button" aria-label="Закрыть">${icon(CLOSE)}</button>
       </div>
-      <div class="bf-jira-types" role="group" aria-label="Тип задачи">
-        <button id="bf-jira-type-bug" class="bf-jira-type" type="button" aria-pressed="true">Баг</button>
-        <button id="bf-jira-type-idea" class="bf-jira-type" type="button" aria-pressed="false">Предложение</button>
+      <div id="bf-jira-form-wrap" class="bf-jira-form-wrap">
+        <div id="bf-jira-form" class="bf-jira-form">
+          <div class="bf-jira-types" role="group" aria-label="Тип задачи">
+            <button id="bf-jira-type-bug" class="bf-jira-type" type="button" aria-pressed="true">Баг</button>
+            <button id="bf-jira-type-idea" class="bf-jira-type" type="button" aria-pressed="false">Предложение</button>
+          </div>
+          <div id="bf-jira-picked" class="bf-jira-picked" hidden>
+            <span id="bf-jira-picked-key" class="bf-jira-picked-key"></span>
+            <span id="bf-jira-picked-name" class="bf-jira-picked-name"></span>
+            <a id="bf-jira-epic" class="bf-jira-picked-open" href="">Открыть</a>
+          </div>
+          <p id="bf-jira-epic-empty" class="bf-jira-picked is-empty">Выберите эпик в списке ниже</p>
+          <label class="bf-task-label" for="bf-jira-search">Поиск</label>
+          <input id="bf-jira-search" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" placeholder="Название, ключ или ссылка" />
+          <p id="bf-jira-hint" class="bf-jira-hint">Сохранённые</p>
+          <div class="bf-jira-hits-wrap">
+            <div id="bf-jira-hits" class="bf-jira-hits"></div>
+            <div id="bf-jira-hits-bar" class="bf-overlay" hidden><div id="bf-jira-hits-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
+          <label class="bf-task-label" for="bf-jira-title">Название</label>
+          <input id="bf-jira-title" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" />
+          <label class="bf-task-label" id="bf-jira-body-label">Текст</label>
+          <div class="bf-jira-body">
+            <div id="bf-jira-body" class="bf-jira-doc" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="bf-jira-body-label" spellcheck="true"></div>
+            <div id="bf-jira-body-bar" class="bf-overlay" hidden><div id="bf-jira-body-thumb" class="bf-overlay-thumb"></div></div>
+          </div>
+          <section id="bf-jira-attach" class="bf-jira-block">
+            <p class="bf-task-label">Вложения</p>
+            <div id="bf-jira-files" class="bf-jira-files"></div>
+          </section>
+          <section id="bf-jira-offers" class="bf-jira-block" hidden>
+            <p class="bf-task-label">Файлы отзыва</p>
+            <div id="bf-jira-offer-files" class="bf-jira-files"></div>
+          </section>
+        </div>
+        <div id="bf-jira-form-bar" class="bf-overlay" hidden><div id="bf-jira-form-thumb" class="bf-overlay-thumb"></div></div>
       </div>
-      <div id="bf-jira-picked" class="bf-jira-picked" hidden>
-        <span id="bf-jira-picked-key" class="bf-jira-picked-key"></span>
-        <span id="bf-jira-picked-name" class="bf-jira-picked-name"></span>
-        <a id="bf-jira-epic" class="bf-jira-picked-open" href="">Открыть</a>
-      </div>
-      <p id="bf-jira-epic-empty" class="bf-jira-picked is-empty">Выберите эпик в списке ниже</p>
-      <label class="bf-task-label" for="bf-jira-search">Поиск</label>
-      <input id="bf-jira-search" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" placeholder="Название, ключ или ссылка" />
-      <p id="bf-jira-hint" class="bf-jira-hint">Сохранённые</p>
-      <div class="bf-jira-hits-wrap">
-        <div id="bf-jira-hits" class="bf-jira-hits"></div>
-        <div id="bf-jira-hits-bar" class="bf-overlay" hidden><div id="bf-jira-hits-thumb" class="bf-overlay-thumb"></div></div>
-      </div>
-      <label class="bf-task-label" for="bf-jira-title">Название</label>
-      <input id="bf-jira-title" class="bf-task-input" type="text" spellcheck="false" autocomplete="off" />
-      <label class="bf-task-label" id="bf-jira-body-label">Текст</label>
-      <div class="bf-jira-body">
-        <div id="bf-jira-body" class="bf-jira-doc" contenteditable="true" role="textbox" aria-multiline="true" aria-labelledby="bf-jira-body-label" spellcheck="true"></div>
-        <div id="bf-jira-body-bar" class="bf-overlay" hidden><div id="bf-jira-body-thumb" class="bf-overlay-thumb"></div></div>
-      </div>
-      <div id="bf-jira-files" class="bf-jira-files" hidden></div>
       <button id="bf-jira-save" class="bf-task-save" type="submit" disabled>Сохранить</button>
+      <div id="bf-jira-load" class="bf-jira-load" hidden><span class="spinner" aria-hidden="true"></span></div>
       <button id="bf-jira-resize" class="bf-jira-resize" type="button" aria-label="Размер окна"></button>
     </form>
   </div>
@@ -4872,7 +5639,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
 
 function spark(field: string, reply = false): string {
   const label = reply ? 'Предложить ответ' : 'Править текст';
-  return `<button class="bf-text-spark" type="button" data-field="${field}" disabled aria-label="${label}">${icon(reply ? SPARKLE_FILL : SPARKLE)}</button>`;
+  return `<button class="bf-text-spark" type="button" data-field="${field}" disabled aria-label="${label}">${icon(SPARKLE_FILL)}</button>`;
 }
 
 function icon(markup: string, mode?: string): string {
@@ -4880,7 +5647,6 @@ function icon(markup: string, mode?: string): string {
   return `<span class="tool-icon"${attr}>${markup}</span>`;
 }
 
-const SPARKLE = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.0007 1.20825 18.3195 3.68108 20.7923 4.99992 18.3195 6.31876 17.0007 8.79159 15.6818 6.31876 13.209 4.99992 15.6818 3.68108 17.0007 1.20825ZM10.6673 9.33325 15.6673 11.9999 10.6673 14.6666 8.00065 19.6666 5.33398 14.6666.333984 11.9999 5.33398 9.33325 8.00065 4.33325 10.6673 9.33325ZM11.4173 11.9999 9.18905 10.8115 8.00065 8.58325 6.81224 10.8115 4.58398 11.9999 6.81224 13.1883 8.00065 15.4166 9.18905 13.1883 11.4173 11.9999ZM19.6673 16.3333 18.0007 13.2083 16.334 16.3333 13.209 17.9999 16.334 19.6666 18.0007 22.7916 19.6673 19.6666 22.7923 17.9999 19.6673 16.3333Z"/></svg>`;
 const SPARKLE_FILL = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M17.0007 1.20825 18.3195 3.68108 20.7923 4.99992 18.3195 6.31876 17.0007 8.79159 15.6818 6.31876 13.209 4.99992 15.6818 3.68108 17.0007 1.20825ZM8.00065 4.33325 10.6673 9.33325 15.6673 11.9999 10.6673 14.6666 8.00065 19.6666 5.33398 14.6666.333984 11.9999 5.33398 9.33325 8.00065 4.33325ZM19.6673 16.3333 18.0007 13.2083 16.334 16.3333 13.209 17.9999 16.334 19.6666 18.0007 22.7916 19.6673 19.6666 22.7923 17.9999 19.6673 16.3333Z"/></svg>`;
 const PERSON = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="5" r="2.25" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M3 13.5c0-2.485 2.239-4.5 5-4.5s5 2.015 5 4.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>`;
 const APPS = `<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.25" y="2.25" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="8.95" y="2.25" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="2.25" y="8.95" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/><rect x="8.95" y="8.95" width="4.8" height="4.8" rx="0.85" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`;
