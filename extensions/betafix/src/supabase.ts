@@ -284,6 +284,129 @@ export async function listBetaFixesForSync(
   return { ok: true, rows };
 }
 
+export interface BetaFixAttachPreview {
+  found: boolean;
+  otherFix: boolean;
+  hasLink: boolean;
+  hasMessage: boolean;
+  atCap: boolean;
+  replyTo: string[];
+  oldFixIds: number[];
+}
+
+/** Read attach state for one report and message. Needs write_fix. Does not write. */
+export async function previewBetaFixAttach(
+  key: string,
+  adminHash: string,
+  idProject: number,
+  fixId: number,
+  reportId: string,
+  messageId: string,
+): Promise<{ ok: true; preview: BetaFixAttachPreview } | { ok: false; detail: string }> {
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(idProject) ||
+    idProject < 1 ||
+    !Number.isSafeInteger(fixId) ||
+    fixId < 1 ||
+    !SYNC_CODE.test(reportId.trim()) ||
+    !/^\d{5,}$/.test(messageId)
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, проект, fix_id, report_id или сообщение' };
+  }
+  const result = await write(key, '/rpc/preview_beta_fix_attach', {
+    p_key: adminHash,
+    p_id_project: idProject,
+    p_fix_id: fixId,
+    p_report_id: reportId.trim(),
+    p_message_id: messageId,
+  });
+  if (!result.ok) {
+    return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
+  }
+  const row = asRecord(result.body);
+  if (!row) {
+    return { ok: false, detail: 'пустой ответ preview' };
+  }
+  return {
+    ok: true,
+    preview: {
+      found: row.found === true,
+      otherFix: row.other_fix === true,
+      hasLink: row.has_link === true,
+      hasMessage: row.has_message === true,
+      atCap: row.at_cap === true,
+      replyTo: asArray(row.reply_to_id_message)
+        .map(asSnowflake)
+        .filter((id) => id.length > 0),
+      oldFixIds: asFixIds(row.old_fix_ids),
+    },
+  };
+}
+
+/** Link a report to an existing fix and append the message id. Needs write_fix. */
+export async function attachBetaFix(
+  key: string,
+  adminHash: string,
+  idProject: number,
+  fixId: number,
+  reportId: string,
+  messageId: string,
+): Promise<
+  | { ok: true; linkAdded: boolean; messageAdded: boolean; movedFrom: number[]; replyTo: string[] }
+  | { ok: false; detail: string }
+> {
+  if (
+    !key ||
+    /[\r\n]/.test(key) ||
+    !/^[a-f0-9]{64}$/.test(adminHash) ||
+    !Number.isSafeInteger(idProject) ||
+    idProject < 1 ||
+    !Number.isSafeInteger(fixId) ||
+    fixId < 1 ||
+    !SYNC_CODE.test(reportId.trim()) ||
+    !/^\d{5,}$/.test(messageId)
+  ) {
+    return { ok: false, detail: 'пустой ключ, хеш, проект, fix_id, report_id или сообщение' };
+  }
+  const result = await write(key, '/rpc/attach_beta_fix', {
+    p_key: adminHash,
+    p_id_project: idProject,
+    p_fix_id: fixId,
+    p_report_id: reportId.trim(),
+    p_message_id: messageId,
+  });
+  if (!result.ok) {
+    return { ok: false, detail: `HTTP ${result.status}: ${result.detail}` };
+  }
+  const row = asRecord(result.body);
+  if (!row) {
+    return { ok: false, detail: 'пустой ответ attach' };
+  }
+  return {
+    ok: true,
+    linkAdded: row.link_added === true,
+    messageAdded: row.message_added === true,
+    movedFrom: asFixIds(row.moved_from),
+    replyTo: asArray(row.reply_to_id_message)
+      .map(asSnowflake)
+      .filter((id) => id.length > 0),
+  };
+}
+
+function asFixIds(value: unknown): number[] {
+  const ids: number[] = [];
+  for (const item of asArray(value)) {
+    const id = asInt(item);
+    if (id !== undefined && id >= 1 && !ids.includes(id)) {
+      ids.push(id);
+    }
+  }
+  return ids;
+}
+
 export async function setBetaFixEnabled(
   key: string,
   adminHash: string,

@@ -1703,6 +1703,125 @@ export async function patchReleaseEnabled(
   return patchReleaseBool(token, channelId, messageId, 'enabled', enabled, known, webhook, true);
 }
 
+/**
+ * Appends a message id and report_id to the release embed.
+ * Leaves category and existing report nicknames alone.
+ * Webhook is taken from the stored message when present.
+ */
+export async function patchReleaseAttach(
+  token: string,
+  channelId: string,
+  messageId: string,
+  replyMessageId: string,
+  reportId: string,
+  known: DiscordHook | undefined,
+): Promise<DiscordWrite> {
+  return patchReleaseMembers(token, channelId, messageId, replyMessageId, reportId, known, false);
+}
+
+/** Drops a message id and report_id from the release embed. Other fields stay. */
+export async function patchReleaseDetach(
+  token: string,
+  channelId: string,
+  messageId: string,
+  replyMessageId: string,
+  reportId: string,
+  known: DiscordHook | undefined,
+): Promise<DiscordWrite> {
+  return patchReleaseMembers(token, channelId, messageId, replyMessageId, reportId, known, true);
+}
+
+async function patchReleaseMembers(
+  token: string,
+  channelId: string,
+  messageId: string,
+  replyMessageId: string,
+  reportId: string,
+  known: DiscordHook | undefined,
+  drop: boolean,
+): Promise<DiscordWrite> {
+  if (
+    !snowflake(channelId) ||
+    !snowflake(messageId) ||
+    !snowflake(replyMessageId) ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId.trim())
+  ) {
+    return writeFail('канал, сообщение или report_id не заданы');
+  }
+  const called = await discordCall(
+    token,
+    'GET',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+  );
+  if (!isRecord(called.body)) {
+    return writeFail(called.detail || 'в сообщении нет карточки релиза');
+  }
+  const embeds = embedsWithAttach(called.body.embeds, replyMessageId, reportId.trim(), drop);
+  if (!embeds) {
+    return writeFail(called.detail || 'в сообщении нет карточки релиза');
+  }
+  const webhook = Boolean(snowflake(called.body.webhook_id));
+  if (webhook) {
+    const resolved = await resolveHook(token, channelId, known);
+    if (!resolved.hook) {
+      return writeFail(hookMiss(resolved));
+    }
+    return patchWebhookMessage(resolved.hook, messageId, { embeds });
+  }
+  const patched = await discordCall(
+    token,
+    'PATCH',
+    `/channels/${encodeURIComponent(channelId)}/messages/${encodeURIComponent(messageId)}`,
+    { embeds },
+  );
+  if (patched.status < 200 || patched.status >= 300) {
+    return writeFail(patched.detail);
+  }
+  return { ok: true };
+}
+
+/**
+ * Newest beta_fix note in a thread. Page errors and an empty walk both mean no note.
+ */
+export async function newestBetaFixNote(
+  token: string,
+  threadId: string,
+): Promise<{ ok: true; text: string; timestamp: string } | { ok: true; text: ''; timestamp: '' } | { ok: false; detail: string }> {
+  if (!snowflake(threadId)) {
+    return { ok: true, text: '', timestamp: '' };
+  }
+  let best: { text: string; timestamp: string; id: string } | undefined;
+  let before = '';
+  for (let page = 0; page < THREAD_PAGE_CAP; page += 1) {
+    const listed = await listMessages(token, threadId, before ? { before, limit: 100 } : { limit: 100 });
+    if (!listed.ok) {
+      return { ok: false, detail: listed.detail };
+    }
+    for (const chip of listed.page.chips) {
+      if (!isBetaFixNote(chip.text)) {
+        continue;
+      }
+      const stamp = chip.timestamp || '';
+      if (
+        !best ||
+        (stamp && best.timestamp && stamp > best.timestamp) ||
+        (stamp === best.timestamp && chip.id > best.id) ||
+        (!best.timestamp && stamp)
+      ) {
+        best = { text: chip.text, timestamp: stamp, id: chip.id };
+      }
+    }
+    if (!listed.page.hasMore || !listed.page.oldestId || listed.page.oldestId === before) {
+      break;
+    }
+    before = listed.page.oldestId;
+  }
+  if (!best) {
+    return { ok: true, text: '', timestamp: '' };
+  }
+  return { ok: true, text: best.text, timestamp: best.timestamp };
+}
+
 export async function patchReleaseFlag(
   token: string,
   channelId: string,
@@ -2077,6 +2196,135 @@ function embedsWithBool(
     embeds.push(embed);
   }
   return embeds;
+}
+
+function embedsWithAttach(
+  value: unknown,
+  replyMessageId: string,
+  reportId: string,
+  drop = false,
+): { title?: string; fields: { name: string; value: string }[] }[] | undefined {
+  if (!Array.isArray(value) || value.length === 0) {
+    return undefined;
+  }
+  const embeds: { title?: string; fields: { name: string; value: string }[] }[] = [];
+  for (let index = 0; index < value.length; index += 1) {
+    const item = value[index];
+    if (typeof item !== 'object' || item === null) {
+      return undefined;
+    }
+    const row = item as { title?: unknown; fields?: unknown };
+    const fields = index === 0 ? fieldsWithAttach(row.fields, replyMessageId, reportId, drop) : plainFields(row.fields);
+    if (!fields) {
+      return undefined;
+    }
+    const embed: { title?: string; fields: { name: string; value: string }[] } = { fields };
+    if (typeof row.title === 'string') {
+      embed.title = row.title;
+    }
+    embeds.push(embed);
+  }
+  return embeds;
+}
+
+function fieldsWithAttach(
+  value: unknown,
+  replyMessageId: string,
+  reportId: string,
+  drop = false,
+): { name: string; value: string }[] | undefined {
+  const fields = plainFields(value);
+  if (!fields) {
+    return undefined;
+  }
+  let sawMessage = false;
+  let sawReport = false;
+  const next = fields.map((field) => {
+    const name = normFieldName(field.name);
+    if (name === 'messageid') {
+      sawMessage = true;
+      return {
+        name: field.name,
+        value: JSON.stringify(editMessageIds(field.value, replyMessageId, drop)),
+      };
+    }
+    if (name === 'report') {
+      sawReport = true;
+      return {
+        name: field.name,
+        value: JSON.stringify(editReportIds(field.value, reportId, drop)),
+      };
+    }
+    return field;
+  });
+  if (!sawMessage || !sawReport) {
+    return undefined;
+  }
+  return next;
+}
+
+function editMessageIds(raw: string, messageId: string, drop: boolean): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    parsed = [];
+  }
+  const ids = Array.isArray(parsed)
+    ? parsed.map((item) => textOf(item)).filter((id) => /^\d{5,}$/.test(id))
+    : [];
+  if (drop) {
+    return ids.filter((id) => id !== messageId);
+  }
+  if (!ids.includes(messageId)) {
+    ids.push(messageId);
+  }
+  return ids;
+}
+
+function editReportIds(
+  raw: string,
+  reportId: string,
+  drop: boolean,
+): Array<{ report_id: string; user_id: string; nickname: string; alias: string }> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw) as unknown;
+  } catch {
+    parsed = [];
+  }
+  const reports: Array<{ report_id: string; user_id: string; nickname: string; alias: string }> = [];
+  if (Array.isArray(parsed)) {
+    for (const item of parsed) {
+      if (typeof item !== 'object' || item === null) {
+        continue;
+      }
+      const row = item as {
+        report_id?: unknown;
+        user_id?: unknown;
+        nickname?: unknown;
+        alias?: unknown;
+      };
+      const id = textOf(row.report_id);
+      if (!id) {
+        continue;
+      }
+      reports.push({
+        report_id: id,
+        user_id: textOf(row.user_id),
+        nickname: textOf(row.nickname),
+        alias: textOf(row.alias),
+      });
+    }
+  }
+  const want = reportId.toLowerCase();
+  if (drop) {
+    return reports.filter((row) => row.report_id.toLowerCase() !== want);
+  }
+  if (!reports.some((row) => row.report_id.toLowerCase() === want)) {
+    reports.push({ report_id: reportId, user_id: '', nickname: '', alias: '' });
+  }
+  return reports;
 }
 
 function fieldsWithBool(

@@ -39,6 +39,9 @@
 --   beta_feedback/insert_beta_fix_link.sql
 --   beta_feedback/update_beta_fix_link.sql
 --   beta_feedback/delete_beta_fix_link.sql
+-- Присоединить репорт к существующему фиксу (write_fix, таблица по is_prod):
+--   beta_feedback/preview_beta_fix_attach.sql
+--   beta_feedback/attach_beta_fix.sql
 -- Чтение фиксов для сверки с Discord (активный код и write_fix, таблица по is_prod):
 --   beta_feedback/list_beta_fixes_for_sync.sql
 --   beta_feedback/clear_beta_feedback.sql

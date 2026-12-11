@@ -2847,6 +2847,13 @@ button.bf-talk-thanks-chip:focus-visible {
   opacity: 0.35;
 }
 
+#bf-attach-save.is-busy {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  opacity: 1;
+}
+
 .bf-task-quiet {
   background: transparent;
   color: var(--vscode-foreground);

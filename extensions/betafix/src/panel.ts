@@ -37,6 +37,7 @@ import {
   messageThread,
   messageThreadId,
   messageUrl,
+  newestBetaFixNote,
   probeBugMessage,
   readMessage,
   threadHasBetaFix,
@@ -45,6 +46,8 @@ import {
   postAsFace,
   postMessage,
   releaseEmbed,
+  patchReleaseAttach,
+  patchReleaseDetach,
   patchReleaseEnabled,
   patchReleaseFlag,
   patchReleaseText,
@@ -104,6 +107,7 @@ import {
   canEditProjectRights as mayEditProjectRights,
   clearBetaFeedback,
   createAdminProfile,
+  attachBetaFix,
   insertBetaFix,
   insertBetaProject,
   hasFamily,
@@ -111,6 +115,7 @@ import {
   listBetaFixesForSync,
   listBetaProjectRights,
   loadSession,
+  previewBetaFixAttach,
   type BetaFixSyncRow,
   saveBetaProjectRights,
   setBetaFixEnabled,
@@ -174,6 +179,12 @@ const PLAIN_MESSAGE = 'Релизный фикс нельзя включить, 
 const RELEASE_DENIED = 'Релизный фикс недоступен.';
 const MESSAGE_DENIED = 'Обычное сообщение недоступно.';
 const ALREADY_FIX = 'Одному из сообщений в ответах уже сообщен релизный фикс';
+const ATTACH_MISSING = 'Релизный фикс не найден';
+const ATTACH_CAP = 'У релизного фикса уже 40 связей';
+const ATTACH_NO_NOTE = 'Нет заметки релизного фикса у других задач';
+const ATTACH_CARD = 'Не удалось обновить карточку релизного фикса';
+const ATTACH_NO_CARD = 'Карточка в канале фикса не найдена, связь записана';
+const ATTACH_DONE = 'Уже присоединено';
 const DISCORD_PARTIAL = 'Не удалось отправить часть сообщений в Discord';
 const PUBLISH_FAILED = 'Не удалось изменить публикацию';
 const FLAG_FAILED = 'Не удалось изменить состояние';
@@ -237,6 +248,7 @@ type ViewMessage =
   | { type: 'fixBody'; id: string; ok: true; name: string; avatar: string; text: string }
   | { type: 'fixBody'; id: string; ok: false }
   | { type: 'sendResult'; accepted: boolean; notice?: string; task?: boolean; ticket?: number }
+  | { type: 'attachFixResult'; accepted: boolean; notice?: string; ticket?: number }
   | { type: 'jiraAuth'; parentId: string; email: string; token: string; site: string }
   | { type: 'jiraAuthResult'; ok: false; notice: string }
   | { type: 'jiraCreate'; ok: false; notice: string }
@@ -1086,6 +1098,9 @@ class BetaSession implements vscode.Disposable {
         fixPlatform(row.platform),
         row.webhook === true,
       );
+    }
+    if (row.type === 'attachFix' && typeof row.id === 'string' && typeof row.fixId === 'number') {
+      await this.attachFix(row.id, row.fixId, asInt(row.ticket) ?? undefined);
     }
   }
 
@@ -3890,6 +3905,220 @@ class BetaSession implements vscode.Disposable {
     });
   }
 
+  private attachResult(ticket: number | undefined, accepted: boolean, notice?: string): void {
+    if (this.disposed) {
+      return;
+    }
+    this.post({ type: 'attachFixResult', accepted, notice, ticket });
+  }
+
+  private async attachFix(messageId: string, fixId: number, ticket: number | undefined): Promise<void> {
+    const session = this.session;
+    const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
+    const chip = this.chipById(messageId);
+    const reportId = chip?.recordId.trim() ?? '';
+    const bugs = project?.id_channel || this.channelId;
+    const fixChannel = project?.id_channel_fix || this.fixChannelId;
+    if (
+      !session ||
+      !project ||
+      !this.canFamily('write_fix') ||
+      !this.token ||
+      !bugs ||
+      !/^[a-f0-9]{64}$/.test(this.adminHash) ||
+      !Number.isSafeInteger(fixId) ||
+      fixId < 1 ||
+      !chip ||
+      chip.release ||
+      (chip.tone !== 'error' && chip.tone !== 'idea') ||
+      !REPORT_UUID.test(reportId)
+    ) {
+      this.attachResult(ticket, false, RELEASE_DENIED);
+      return;
+    }
+    this.deliveryNotice = '';
+    const told = await this.parentHasReleaseFix(messageId);
+    if (this.disposed) {
+      return;
+    }
+    if (told === 'yes') {
+      this.attachResult(ticket, false, ALREADY_FIX);
+      return;
+    }
+    if (told === 'error') {
+      this.attachResult(ticket, false, noticeWithReason(DISCORD_ERROR, this.deliveryNotice));
+      return;
+    }
+    const previewed = await previewBetaFixAttach(
+      this.key,
+      this.adminHash,
+      project.id_project,
+      fixId,
+      reportId,
+      messageId,
+    );
+    if (this.disposed) {
+      return;
+    }
+    if (!previewed.ok) {
+      this.attachResult(ticket, false, noticeWithReason(SEND_ERROR, previewed.detail));
+      return;
+    }
+    const preview = previewed.preview;
+    if (!preview.found) {
+      this.attachResult(ticket, false, ATTACH_MISSING);
+      return;
+    }
+    if (preview.atCap) {
+      this.attachResult(ticket, false, ATTACH_CAP);
+      return;
+    }
+    const note = await this.newestAttachNote(bugs, preview.replyTo, messageId);
+    if (this.disposed) {
+      return;
+    }
+    if (!note) {
+      this.attachResult(ticket, false, ATTACH_NO_NOTE);
+      return;
+    }
+    const moving = preview.otherFix;
+    let hits: Map<number, ReleaseHit> | undefined;
+    let card: ReleaseHit | undefined;
+    if (fixChannel) {
+      const indexed = await indexReleaseFixes(this.token, fixChannel);
+      if (this.disposed) {
+        return;
+      }
+      if (indexed.ok) {
+        hits = indexed.hits;
+        card = hits.get(fixId);
+      }
+    }
+    const needWrite = moving || !preview.hasLink || !preview.hasMessage;
+    if (!card && !needWrite) {
+      this.attachResult(ticket, true, ATTACH_DONE);
+      return;
+    }
+    let movedFrom: number[] = [];
+    if (needWrite || card) {
+      const saved = await attachBetaFix(
+        this.key,
+        this.adminHash,
+        project.id_project,
+        fixId,
+        reportId,
+        messageId,
+      );
+      if (this.disposed) {
+        return;
+      }
+      if (!saved.ok) {
+        this.attachResult(ticket, false, noticeWithReason(SEND_ERROR, saved.detail));
+        return;
+      }
+      movedFrom = saved.movedFrom;
+    }
+    if (!card && !moving) {
+      this.attachResult(ticket, true, ATTACH_NO_CARD);
+      return;
+    }
+    const cardFails: string[] = [];
+    for (const oldId of movedFrom) {
+      const oldCard = hits?.get(oldId);
+      if (!oldCard) {
+        cardFails.push(`фикс ${oldId}: карточка не найдена`);
+        continue;
+      }
+      const dropped = await patchReleaseDetach(
+        this.token,
+        oldCard.channelId,
+        oldCard.messageId,
+        messageId,
+        reportId,
+        this.hooks[oldCard.channelId],
+      );
+      if (this.disposed) {
+        return;
+      }
+      if (!dropped.ok) {
+        cardFails.push(dropped.detail);
+      }
+    }
+    if (card) {
+      const patched = await patchReleaseAttach(
+        this.token,
+        card.channelId,
+        card.messageId,
+        messageId,
+        reportId,
+        this.hooks[card.channelId],
+      );
+      if (this.disposed) {
+        return;
+      }
+      if (!patched.ok) {
+        cardFails.push(patched.detail);
+      }
+    } else {
+      cardFails.push('карточка нового фикса не найдена');
+    }
+    const posted = await this.postIntoThread(messageId, note);
+    if (this.disposed) {
+      return;
+    }
+    if (posted) {
+      await this.refreshThread(messageId);
+    }
+    if (this.disposed) {
+      return;
+    }
+    if (!posted) {
+      this.attachResult(ticket, true, noticeWithReason(DISCORD_PARTIAL, this.deliveryNotice));
+      return;
+    }
+    if (cardFails.length > 0) {
+      this.attachResult(ticket, true, noticeWithReason(ATTACH_CARD, cardFails[0]));
+      return;
+    }
+    this.attachResult(ticket, true);
+  }
+
+  /** Newest beta_fix note among other reply_to threads. Page errors count as no note there. */
+  private async newestAttachNote(
+    bugsChannel: string,
+    replyTo: string[],
+    skipId: string,
+  ): Promise<string> {
+    let best: { text: string; timestamp: string; id: string } | undefined;
+    for (const id of replyTo) {
+      if (id === skipId || !/^\d{5,}$/.test(id)) {
+        continue;
+      }
+      const loaded = this.chipById(id);
+      let threadId = loaded?.threadId ?? '';
+      if (!threadId) {
+        threadId = await messageThreadId(this.token, bugsChannel, id);
+      }
+      if (!threadId) {
+        continue;
+      }
+      const noted = await newestBetaFixNote(this.token, threadId);
+      if (!noted.ok || !noted.text) {
+        continue;
+      }
+      const stamp = noted.timestamp || '';
+      if (
+        !best ||
+        (stamp && best.timestamp && stamp > best.timestamp) ||
+        (stamp === best.timestamp && id > best.id) ||
+        (!best.timestamp && stamp)
+      ) {
+        best = { text: noted.text, timestamp: stamp, id };
+      }
+    }
+    return best?.text ?? '';
+  }
+
   private async setEnabled(messageId: string, fixId: number, enabled: boolean, webhook: boolean): Promise<void> {
     const session = this.session;
     const project = session ? pickProject(session.projects, this.prefs.activeProjectId) : undefined;
@@ -5772,6 +6001,7 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     <button id="bf-task-menu-create" class="bf-row" type="button" role="menuitem" hidden>Создать задачу</button>
     <button id="bf-task-menu-duplicate" class="bf-row" type="button" role="menuitem" hidden>Отметить как дубликат</button>
     <button id="bf-task-menu-link" class="bf-row" type="button" role="menuitem">Ссылка задачи</button>
+    <button id="bf-task-menu-attach" class="bf-row" type="button" role="menuitem" hidden>Присоединить релизный фикс</button>
     <button id="bf-task-menu-edit" class="bf-row" type="button" role="menuitem" hidden>Редактировать</button>
     <button id="bf-task-menu-delete" class="bf-row" type="button" role="menuitem" hidden>Удалить</button>
   </div>
@@ -5779,6 +6009,11 @@ function html(webview: vscode.Webview, media: vscode.Uri): string {
     <label class="bf-task-label" for="bf-task-input">Ссылка на задачу</label>
     <input id="bf-task-input" class="bf-task-input" type="text" spellcheck="false" />
     <button id="bf-task-save" class="bf-task-save" type="button" disabled>Сохранить</button>
+  </div>
+  <div id="bf-attach-panel" class="bf-task-panel" hidden>
+    <label class="bf-task-label" for="bf-attach-input">fix_id</label>
+    <input id="bf-attach-input" class="bf-task-input" type="text" inputmode="numeric" spellcheck="false" />
+    <button id="bf-attach-save" class="bf-task-save" type="button" disabled>Присоединить</button>
   </div>
   <div id="bf-task-confirm" class="bf-task-panel bf-task-confirm" hidden>
     <p class="bf-task-ask">Удалить ссылку?</p>

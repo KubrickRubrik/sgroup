@@ -4,4 +4,5 @@ out/
 version/.reload-window
 .syn3/
 .beta/
+export/
 # *.vsix

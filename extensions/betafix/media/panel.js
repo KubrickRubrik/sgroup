@@ -146,11 +146,15 @@
   const taskMenuCreate = document.getElementById('bf-task-menu-create');
   const taskMenuDuplicate = document.getElementById('bf-task-menu-duplicate');
   const taskMenuLink = document.getElementById('bf-task-menu-link');
+  const taskMenuAttach = document.getElementById('bf-task-menu-attach');
   const taskMenuEdit = document.getElementById('bf-task-menu-edit');
   const taskMenuDelete = document.getElementById('bf-task-menu-delete');
   const taskPanel = document.getElementById('bf-task-panel');
   const taskInput = document.getElementById('bf-task-input');
   const taskSave = document.getElementById('bf-task-save');
+  const attachPanel = document.getElementById('bf-attach-panel');
+  const attachInput = document.getElementById('bf-attach-input');
+  const attachSave = document.getElementById('bf-attach-save');
   const taskConfirm = document.getElementById('bf-task-confirm');
   const taskConfirmYes = document.getElementById('bf-task-confirm-yes');
   const taskConfirmNo = document.getElementById('bf-task-confirm-no');
@@ -2538,6 +2542,19 @@
     syncTaskSave();
   }
 
+  function closeAttachPanel() {
+    bumpTask();
+    taskParentId = '';
+    taskReplyId = '';
+    if (attachPanel) {
+      attachPanel.hidden = true;
+    }
+    if (attachInput) {
+      attachInput.value = '';
+    }
+    syncAttachSave();
+  }
+
   function closeTaskConfirm() {
     bumpTask();
     if (taskConfirm) {
@@ -2554,6 +2571,38 @@
     taskInput.disabled = taskBusy;
   }
 
+  function syncAttachSave() {
+    if (!attachSave || !attachInput) {
+      return;
+    }
+    const fixId = attachInput.value.trim();
+    const busy = taskBusy && attachPanel && !attachPanel.hidden;
+    attachSave.disabled = taskBusy || !/^\d+$/.test(fixId) || Number(fixId) < 1;
+    attachInput.disabled = taskBusy;
+    paintAttachSave(busy);
+  }
+
+  function paintAttachSave(busy) {
+    if (!attachSave) {
+      return;
+    }
+    attachSave.classList.toggle('is-busy', busy);
+    attachSave.setAttribute('aria-busy', busy ? 'true' : 'false');
+    const spin = attachSave.querySelector(':scope > .spinner');
+    if (busy) {
+      if (!spin) {
+        const next = document.createElement('span');
+        next.className = 'spinner';
+        next.setAttribute('aria-hidden', 'true');
+        attachSave.prepend(next);
+      }
+      return;
+    }
+    if (spin) {
+      spin.remove();
+    }
+  }
+
   function syncTaskConfirm() {
     if (taskConfirmYes) {
       taskConfirmYes.disabled = taskBusy;
@@ -2563,6 +2612,13 @@
     }
   }
 
+  function pillHasBetaFix(article) {
+    if (!(article instanceof Element)) {
+      return false;
+    }
+    return Boolean(article.querySelector('.replies .talk.is-fix'));
+  }
+
   function openTaskMenu(x, y, mode, parentId, replyId, url, anchor) {
     if (!(canWriteMessage || canWriteFix) || taskBusy || !taskMenu) {
       return;
@@ -2570,11 +2626,17 @@
     if (taskPanel) {
       taskPanel.hidden = true;
     }
+    if (attachPanel) {
+      attachPanel.hidden = true;
+    }
     if (taskConfirm) {
       taskConfirm.hidden = true;
     }
     if (taskInput) {
       taskInput.value = '';
+    }
+    if (attachInput) {
+      attachInput.value = '';
     }
     bumpTask();
     taskAnchor = anchor || null;
@@ -2594,6 +2656,21 @@
     }
     if (taskMenuLink) {
       taskMenuLink.hidden = mode !== 'pill';
+    }
+    if (taskMenuAttach) {
+      const report = anchor instanceof Element ? anchor.closest('.report') : null;
+      const tone = report instanceof HTMLElement ? report.dataset.tone || '' : '';
+      const reportId =
+        report instanceof HTMLElement
+          ? String(report.querySelector('.pill-id')?.getAttribute('title') || '').trim()
+          : '';
+      const hasFix = report instanceof HTMLElement ? pillHasBetaFix(report) : false;
+      taskMenuAttach.hidden =
+        mode !== 'pill' ||
+        !canWriteFix ||
+        (tone !== 'error' && tone !== 'idea') ||
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(reportId) ||
+        hasFix;
     }
     if (taskMenuEdit) {
       taskMenuEdit.hidden = mode !== 'task';
@@ -2616,6 +2693,9 @@
     if (taskConfirm) {
       taskConfirm.hidden = true;
     }
+    if (attachPanel) {
+      attachPanel.hidden = true;
+    }
     bumpTask();
     taskParentId = parentId;
     taskReplyId = replyId;
@@ -2623,6 +2703,26 @@
     placeNear(taskPanel, anchor || taskAnchor, taskX, taskY);
     syncTaskSave();
     taskInput.focus();
+  }
+
+  function openAttachPanel(anchor) {
+    if (!attachPanel || !attachInput) {
+      return;
+    }
+    const parentId = taskParentId;
+    closeTaskMenu();
+    if (taskConfirm) {
+      taskConfirm.hidden = true;
+    }
+    if (taskPanel) {
+      taskPanel.hidden = true;
+    }
+    bumpTask();
+    taskParentId = parentId;
+    attachInput.value = '';
+    placeNear(attachPanel, anchor || taskAnchor, taskX, taskY);
+    syncAttachSave();
+    attachInput.focus();
   }
 
   function openTaskConfirm() {
@@ -2634,6 +2734,9 @@
     closeTaskMenu();
     if (taskPanel) {
       taskPanel.hidden = true;
+    }
+    if (attachPanel) {
+      attachPanel.hidden = true;
     }
     bumpTask();
     taskParentId = parentId;
@@ -2655,6 +2758,50 @@
       url: taskInput.value.trim(),
       ticket: taskTicket,
     });
+  }
+
+  function submitAttach() {
+    if (taskBusy || !attachInput || !taskParentId) {
+      return;
+    }
+    const raw = attachInput.value.trim();
+    if (!/^\d+$/.test(raw)) {
+      return;
+    }
+    const fixId = Number(raw);
+    if (!Number.isSafeInteger(fixId) || fixId < 1) {
+      return;
+    }
+    taskBusy = true;
+    syncAttachSave();
+    vscode.postMessage({
+      type: 'attachFix',
+      id: taskParentId,
+      fixId: fixId,
+      ticket: taskTicket,
+    });
+  }
+
+  function onAttachFixResult(message) {
+    const notice = typeof message.notice === 'string' ? message.notice : '';
+    if (notice) {
+      showNotice(notice, message.accepted === true ? 'info' : 'error');
+    }
+    if (message.ticket !== undefined && message.ticket !== taskTicket) {
+      return;
+    }
+    taskBusy = false;
+    if (message.accepted === true) {
+      taskParentId = '';
+      if (attachPanel) {
+        attachPanel.hidden = true;
+      }
+      if (attachInput) {
+        attachInput.value = '';
+      }
+      bumpTask();
+    }
+    syncAttachSave();
   }
 
   function submitTaskDelete() {
@@ -6735,6 +6882,9 @@
     if (taskPanel && !taskPanel.hidden && !taskPanel.contains(target) && !inTaskMenu) {
       closeTaskPanel();
     }
+    if (attachPanel && !attachPanel.hidden && !attachPanel.contains(target) && !inTaskMenu) {
+      closeAttachPanel();
+    }
     if (taskConfirm && !taskConfirm.hidden && !taskConfirm.contains(target) && !inTaskMenu) {
       closeTaskConfirm();
     }
@@ -6819,6 +6969,10 @@
     }
     if (taskPanel && !taskPanel.hidden) {
       closeTaskPanel();
+      return;
+    }
+    if (attachPanel && !attachPanel.hidden) {
+      closeAttachPanel();
       return;
     }
     if (taskConfirm && !taskConfirm.hidden) {
@@ -7587,6 +7741,22 @@
     event.preventDefault();
     event.stopPropagation();
     openTaskPanel(taskAnchor);
+  });
+  taskMenuAttach?.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    openAttachPanel(taskAnchor);
+  });
+  attachInput?.addEventListener('input', () => syncAttachSave());
+  attachInput?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      submitAttach();
+    }
+  });
+  attachSave?.addEventListener('click', (event) => {
+    event.preventDefault();
+    submitAttach();
   });
   taskMenuEdit?.addEventListener('click', (event) => {
     event.preventDefault();
@@ -8484,6 +8654,10 @@
       if (typeof message.notice === 'string' && message.notice) {
         showNotice(message.notice, 'error');
       }
+      return;
+    }
+    if (message.type === 'attachFixResult') {
+      onAttachFixResult(message);
       return;
     }
     if (message.type === 'sendResult' && message.task === true) {
