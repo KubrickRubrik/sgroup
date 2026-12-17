@@ -633,6 +633,20 @@
     });
   }
 
+  function showBagsSearchEmpty() {
+    bagsBody = 'list';
+    hasMore = false;
+    banner.hidden = true;
+    chips.replaceChildren();
+    const note = document.createElement('p');
+    note.className = 'bf-search-empty';
+    note.textContent = 'Результаты не обнаружены';
+    chips.append(note);
+    hideStage();
+    paintChrome();
+    updateBar();
+  }
+
   function showSearchSkeleton(which) {
     if (which === 'fixes') {
       showFixNotice('');
@@ -751,7 +765,7 @@
         }
         showFixNotice('Результаты не обнаружены');
       } else {
-        showStatus('Результаты не обнаружены', false);
+        showBagsSearchEmpty();
       }
       return;
     }
@@ -4636,7 +4650,9 @@
   }
 
   function pruneTargets() {
-    replyTargets = replyTargets.filter((item) => channelNode(item.id));
+    if (!(search.bags.pending || search.bags.ran)) {
+      replyTargets = replyTargets.filter((item) => channelNode(item.id));
+    }
     paintTargets();
     syncDialogAvailability();
   }
@@ -4900,11 +4916,13 @@
   }
 
   function dialogAllowed() {
-    return (
-      !!(talkFix && talkFix.checked) &&
-      replyTargets.length > 0 &&
-      replyTargets.every((item) => reportQuote(item.id).length > 0)
-    );
+    if (!(talkFix && talkFix.checked) || replyTargets.length === 0) {
+      return false;
+    }
+    if (search.bags.pending || search.bags.ran) {
+      return replyTargets.every((item) => item.tone === 'error' || item.tone === 'idea');
+    }
+    return replyTargets.every((item) => reportQuote(item.id).length > 0);
   }
 
   function fillDialog() {
@@ -8311,17 +8329,18 @@
     const incoming = takeChips(message.chips);
     const notice = typeof message.notice === 'string' ? message.notice : '';
     const incremental = message.mode === 'append' || message.mode === 'prepend';
+    const searching = message.search === true;
+    const editingId = incremental ? '' : fixEditId;
+    const editingChip = editingId ? releaseById.get(editingId) : null;
     if (!incremental) {
       releaseById.clear();
       closeFixMenu();
-      if (!fixEditBusy) {
-        closeFixEdit();
-      }
     }
     if (!incremental && incoming.length === 0 && notice) {
       fixesChips.replaceChildren();
       showFixNotice(notice);
       updateFixesBar();
+      settleFixEdit(searching, editingId, editingChip);
       return;
     }
     if (!incremental || incoming.length > 0) {
@@ -8363,6 +8382,22 @@
       pinLiveEnd(fixesList, fixesChips);
     }
     updateFixesBar();
+    if (!incremental) {
+      settleFixEdit(searching, editingId, editingChip);
+    }
+  }
+
+  function settleFixEdit(searching, editingId, editingChip) {
+    if (!editingId || releaseById.has(editingId)) {
+      return;
+    }
+    if (searching && editingChip) {
+      releaseById.set(editingId, editingChip);
+      return;
+    }
+    if (!fixEditBusy) {
+      closeFixEdit();
+    }
   }
 
   fixesList?.addEventListener('scroll', updateFixesBar);

@@ -226,7 +226,8 @@ body {
   text-align: center;
 }
 
-#fixes-status.is-nodata {
+#fixes-status.is-nodata,
+.bf-search-empty {
   flex: 0 0 auto;
   align-self: center;
   width: 100%;
